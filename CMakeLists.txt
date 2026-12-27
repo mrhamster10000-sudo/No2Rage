@@ -1,0 +1,48 @@
+cmake_minimum_required(VERSION 3.20)
+project(MobinNetworkMonitor LANGUAGES C CXX)
+
+# Upstream amalgamation is C; keep project C++ warning switches off this target.
+add_library(mnm_sqlite STATIC third_party/sqlite/sqlite3.c)
+target_include_directories(mnm_sqlite PUBLIC third_party/sqlite)
+target_compile_definitions(mnm_sqlite PRIVATE SQLITE_OMIT_LOAD_EXTENSION)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+if(MSVC)
+    add_compile_options(/W4 /permissive- /EHsc /utf-8)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_compile_options(-Wall -Wextra -Wpedantic)
+endif()
+
+find_package(Threads REQUIRED)
+add_library(mnm_core STATIC src/core/version.cpp src/core/probe.cpp src/core/target.cpp)
+target_include_directories(mnm_core PUBLIC include)
+
+add_library(mnm_logging STATIC src/infrastructure/logging/logger.cpp)
+target_include_directories(mnm_logging PUBLIC include)
+target_link_libraries(mnm_logging PUBLIC Threads::Threads)
+
+add_library(mnm_application STATIC src/app/application.cpp src/app/probe_runner.cpp src/app/monitor.cpp)
+target_include_directories(mnm_application PUBLIC include)
+target_link_libraries(mnm_application PRIVATE mnm_core mnm_logging)
+
+if(WIN32)
+    add_library(mnm_icmp STATIC src/infrastructure/windows_icmp_probe.cpp)
+    target_link_libraries(mnm_icmp PUBLIC mnm_core PRIVATE iphlpapi ws2_32)
+    target_link_libraries(mnm_application PRIVATE mnm_icmp)
+endif()
+
+add_library(mnm_storage STATIC src/infrastructure/sqlite_cycle_sink.cpp src/infrastructure/instance_lock.cpp)
+target_link_libraries(mnm_storage PUBLIC mnm_core PRIVATE mnm_sqlite)
+target_link_libraries(mnm_application PRIVATE mnm_storage)
+
+add_executable(mnm_app src/main.cpp)
+target_link_libraries(mnm_app PRIVATE mnm_application)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_subdirectory(tests)
+endif()

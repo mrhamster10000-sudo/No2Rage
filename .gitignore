@@ -424,3 +424,42 @@ FodyWeavers.xsd
 
 # Official VS Code C# Dev Kit Extension exclusion
 #*.lscache
+
+# Project-specific exclusions (C++ monitor, SQLite data, local files)
+# Build outputs and CMake/IDE state
+/build*/
+/out/
+/.vs/
+/.vscode/
+/CMakeUserPresets.json
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+compile_commands.json
+# Local databases, monitoring history, lock files and logs
+/data/
+/logs/
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+*.sqlite
+*.sqlite3
+*.lock
+# Test scratch directories
+/integration-test-*/
+/storage-test-*/
+/mnm-test-*/
+# Backups and temporary files
+*.bak
+*.backup
+*.temp
+*.swp
+.DS_Store
+Thumbs.db
+# Credentials and local environment files
+.env
+.env.*
+*.pem
+*.key
+secrets.*
