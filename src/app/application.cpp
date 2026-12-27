@@ -1,5 +1,6 @@
 #include "mnm/app/application.hpp"
 #include "mnm/app/monitor.hpp"
+#include "mnm/app/monitoring_display.hpp"
 #include "mnm/core/version.hpp"
 #include "mnm/infrastructure/instance_lock.hpp"
 #include "mnm/infrastructure/logging/logger.hpp"
@@ -13,6 +14,7 @@
 #include <ctime>
 #include <filesystem>
 #include <functional>
+#include <iostream>
 #include <memory>
 #include <mutex>
 #include <ostream>
@@ -28,7 +30,9 @@
 #include "mnm/infrastructure/windows_icmp_probe.hpp"
 #else
 #include <csignal>
+#include <cstdio>
 #include <thread>
+#include <unistd.h>
 #endif
 
 namespace mnm {
@@ -124,27 +128,50 @@ std::string format_utc(std::chrono::system_clock::time_point time) {
     return buffer;
 }
 
+bool terminal_supports_in_place(std::ostream& out) {
+#ifdef _WIN32
+    if (&out != &std::cout) return false;
+    const HANDLE handle = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD mode = 0;
+    if (handle == nullptr || handle == INVALID_HANDLE_VALUE || !GetConsoleMode(handle, &mode)) return false;
+    if ((mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0) return true;
+    return SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0;
+#else
+    return &out == &std::cout && isatty(fileno(stdout)) != 0;
+#endif
+}
+
 // Prints every cycle to the console and forwards it to SQLite. The embedded
 // sink keeps the original storage result observable to MonitorController.
+// On a capable terminal the live statistics table is redrawn in place as a
+// footer; redirected/test streams receive plain appended snapshots instead.
 class ConsoleCycleSink final : public CycleEventSink {
 public:
-    ConsoleCycleSink(SqliteCycleSink& storage, std::ostream& out, std::ostream& err)
-        : storage_(storage), out_(out), err_(err), session_id_(storage.session_id()) {}
+    ConsoleCycleSink(SqliteCycleSink& storage, std::ostream& out, std::ostream& err, bool in_place)
+        : storage_(storage), out_(out), err_(err), session_id_(storage.session_id()), in_place_(in_place) {}
 
-    // Prints the startup banner and releases cycle output. Holding the output
-    // mutex ensures the banner is written before any cycle output.
+    void attach_statistics(const MonitoringStatistics& statistics, const TargetManager& targets) {
+        std::lock_guard lock(output_mutex_);
+        statistics_ = &statistics;
+        targets_ = &targets;
+    }
+
+    // Prints the startup banner and initial statistics, then releases cycle
+    // output. Holding the output mutex keeps all console output ordered.
     void announce_started(std::string_view message) {
         std::lock_guard lock(output_mutex_);
+        out_ << message;
+        draw_statistics_locked();
+        out_.flush();
         output_ready_ = true;
         output_cv_.notify_all();
-        out_ << message;
-        out_.flush();
     }
 
     bool deliver(const CycleEvent& event) override {
         {
             std::unique_lock lock(output_mutex_);
             output_cv_.wait(lock, [this] { return output_ready_; });
+            erase_statistics_locked();
             out_ << "Cycle " << event.cycle_id << " (session " << session_id_ << ", "
                  << format_utc(event.completed_utc) << ")\n";
             for (const auto& outcome : event.outcomes) {
@@ -166,26 +193,61 @@ public:
                     break;
                 }
             }
+            draw_statistics_locked();
             out_.flush();
         }
         const bool stored = storage_.deliver(event);
         if (!stored) {
             std::lock_guard lock(output_mutex_);
+            erase_statistics_locked();
+            out_.flush();
             err_ << "Warning: cycle " << event.cycle_id << " was not saved to storage: "
                  << storage_.last_error() << '\n';
             err_.flush();
+            draw_statistics_locked();
+            out_.flush();
         }
         return stored;
     }
 
+    // Removes the in-place footer before final shutdown output is written.
+    void clear_statistics() {
+        std::lock_guard lock(output_mutex_);
+        erase_statistics_locked();
+        out_.flush();
+    }
+
 private:
+    void erase_statistics_locked() {
+        if (!in_place_ || footer_lines_ == 0) return;
+        out_ << "\x1b[" << footer_lines_ << "A\r\x1b[J";
+        footer_lines_ = 0;
+    }
+
+    void draw_statistics_locked() {
+        if (!statistics_ || !targets_) return;
+        const auto target_list = targets_->list();
+        const auto block = format_live_statistics(target_list, *statistics_);
+        out_ << block;
+        out_.flush();
+        if (!in_place_) return;
+        footer_lines_ = 0;
+        for (const char ch : block) {
+            if (ch == '\n') ++footer_lines_;
+        }
+    }
+
     SqliteCycleSink& storage_;
     std::ostream& out_;
     std::ostream& err_;
     SessionId session_id_;
+    const bool in_place_;
+    const MonitoringStatistics* statistics_ = nullptr;
+    const TargetManager* targets_ = nullptr;
     std::mutex output_mutex_;
     std::condition_variable output_cv_;
     bool output_ready_ = false;
+    std::size_t footer_lines_ = 0;
 };
 
 int run_monitor(std::span<const std::string_view> args, std::ostream& out, std::ostream& err,
@@ -304,10 +366,11 @@ int run_monitor(std::span<const std::string_view> args, std::ostream& out, std::
     auto request_stop = [] { g_interrupted.store(true, std::memory_order_release); };
 #endif
 
-    ConsoleCycleSink console(storage, out, err);
+    ConsoleCycleSink console(storage, out, err, terminal_supports_in_place(out));
     int status = 0;
     try {
         MonitorController controller(targets, *source, {.interval = interval, .clock = deps.clock, .sink = &console});
+        console.attach_statistics(controller.statistics(), targets);
         if (!controller.start()) {
             err << "Cannot start monitoring controller.\n";
             status = 1;
@@ -336,6 +399,7 @@ int run_monitor(std::span<const std::string_view> args, std::ostream& out, std::
             const DWORD wait_result = WaitForSingleObject(stop_event, INFINITE);
             const DWORD wait_error = wait_result != WAIT_OBJECT_0 ? GetLastError() : 0;
             controller.stop();
+            console.clear_statistics();
             if (!hook_error.empty()) err << "Monitoring startup hook failed: " << hook_error << '\n';
             if (wait_result != WAIT_OBJECT_0) {
                 err << "Waiting for shutdown signal failed (Windows error " << wait_error << ").\n";
@@ -344,6 +408,7 @@ int run_monitor(std::span<const std::string_view> args, std::ostream& out, std::
 #else
             while (!g_interrupted.load(std::memory_order_acquire)) std::this_thread::sleep_for(std::chrono::milliseconds{20});
             controller.stop();
+            console.clear_statistics();
             if (!hook_error.empty()) err << "Monitoring startup hook failed: " << hook_error << '\n';
 #endif
             if (controller.sink_failure_count() > 0) {
@@ -360,6 +425,7 @@ int run_monitor(std::span<const std::string_view> args, std::ostream& out, std::
         status = 1;
         request_stop();
     }
+    console.clear_statistics();
 
 #ifdef _WIN32
     g_ctrl_event.store(nullptr, std::memory_order_release);

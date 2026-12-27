@@ -42,6 +42,7 @@ MonitorController::~MonitorController() {
 bool MonitorController::start() {
     std::lock_guard lock(mutex_);
     if (running_) return false;
+    statistics_.reset();
     running_ = true;
     try {
         worker_ = std::jthread([this](std::stop_token stop) { run(stop); });
@@ -79,6 +80,7 @@ void MonitorController::run(std::stop_token stop) {
         auto outcomes = run_probes(targets_, source_, stop);
         if (!outcomes.empty()) {
             CycleEvent event{++next_cycle_id_, clock.now(), std::move(outcomes)};
+            for (const auto& outcome : event.outcomes) statistics_.record(outcome);
             if (options_.on_cycle) options_.on_cycle(event.outcomes);
             if (options_.sink) {
                 bool delivered = false;

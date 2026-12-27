@@ -25,7 +25,7 @@ add_library(mnm_logging STATIC src/infrastructure/logging/logger.cpp)
 target_include_directories(mnm_logging PUBLIC include)
 target_link_libraries(mnm_logging PUBLIC Threads::Threads)
 
-add_library(mnm_application STATIC src/app/application.cpp src/app/probe_runner.cpp src/app/monitor.cpp)
+add_library(mnm_application STATIC src/app/application.cpp src/app/probe_runner.cpp src/app/monitor.cpp src/app/monitoring_statistics.cpp src/app/monitoring_display.cpp)
 target_include_directories(mnm_application PUBLIC include)
 target_link_libraries(mnm_application PRIVATE mnm_core mnm_logging)
 

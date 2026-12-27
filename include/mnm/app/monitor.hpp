@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mnm/app/monitor_event.hpp"
+#include "mnm/app/monitoring_statistics.hpp"
 #include "mnm/core/probe.hpp"
 #include "mnm/core/target.hpp"
 
@@ -64,6 +65,9 @@ public:
     [[nodiscard]] bool running() const noexcept;
     // Number of sink deliveries that returned false or threw.
     [[nodiscard]] std::uint64_t sink_failure_count() const noexcept;
+    // Thread-safe per-target statistics for the current/latest monitoring
+    // session. Reset whenever start() begins a new session.
+    [[nodiscard]] const MonitoringStatistics& statistics() const noexcept { return statistics_; }
 
 private:
     void run(std::stop_token stop);
@@ -76,5 +80,6 @@ private:
     bool running_ = false;
     CycleId next_cycle_id_ = 0;
     std::atomic<std::uint64_t> sink_failures_{0};
+    MonitoringStatistics statistics_;
 };
 }

@@ -17,6 +17,14 @@ add_executable(mnm_monitor_tests test_monitor.cpp)
 target_link_libraries(mnm_monitor_tests PRIVATE mnm_application mnm_core)
 add_test(NAME mnm.monitor COMMAND mnm_monitor_tests)
 
+add_executable(mnm_statistics_tests test_statistics.cpp)
+target_link_libraries(mnm_statistics_tests PRIVATE mnm_application mnm_core)
+add_test(NAME mnm.statistics COMMAND mnm_statistics_tests)
+
+add_executable(mnm_display_tests test_display.cpp)
+target_link_libraries(mnm_display_tests PRIVATE mnm_application mnm_core)
+add_test(NAME mnm.display COMMAND mnm_display_tests)
+
 add_executable(mnm_runner_tests test_probe_runner.cpp)
 target_link_libraries(mnm_runner_tests PRIVATE mnm_application mnm_core)
 add_test(NAME mnm.runner COMMAND mnm_runner_tests)

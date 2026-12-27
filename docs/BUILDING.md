@@ -10,7 +10,7 @@ cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-This generator is multi-configuration: select Debug/Release at build and test time, not with `CMAKE_BUILD_TYPE`. CTest runs ten offline suites covering Windows ICMP, storage, integration, monitoring, runner, targets, probes, version, arguments, and logging. Assertions remain active in Release. A missing test binary usually means that configuration has not been built; if no tests appear, configure with `-DBUILD_TESTING=ON`.
+This generator is multi-configuration: select Debug/Release at build and test time, not with `CMAKE_BUILD_TYPE`. CTest runs twelve offline suites covering Windows ICMP, storage, integration, monitoring, statistics, live display formatting, runner, targets, probes, version, arguments, and logging. Assertions remain active in Release. A missing test binary usually means that configuration has not been built; if no tests appear, configure with `-DBUILD_TESTING=ON`.
 
 ## Run from the repository root
 

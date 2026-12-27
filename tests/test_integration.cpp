@@ -303,6 +303,21 @@ void test_cli_monitor_end_to_end() {
     check(text.find("Beta (192.0.2.2): Timeout") != std::string::npos, "timeout result not displayed");
     check(text.find("192.0.2.3") == std::string::npos, "disabled target was probed");
     check(text.find("4.2.2.4") == std::string::npos, "persisted targets were replaced by defaults");
+    check(text.find("Live statistics:") != std::string::npos, "live statistics table missing");
+    check(text.find("Packet Loss %") != std::string::npos && text.find("Consecutive failures") != std::string::npos,
+          "live statistics columns missing");
+    check(text.find("Alpha (a) 192.0.2.1") != std::string::npos &&
+              text.find("Beta (b) 192.0.2.2") != std::string::npos,
+          "live statistics targets missing");
+    check(text.find("2.00 / 2.00 / 2.00") != std::string::npos && text.find("100.00%") != std::string::npos &&
+              text.find("Online") != std::string::npos && text.find("Offline") != std::string::npos,
+          "live statistics values missing");
+    std::size_t statistics_refreshes = 0;
+    for (auto pos = text.find("Live statistics:"); pos != std::string::npos;
+         pos = text.find("Live statistics:", pos + 1)) {
+        ++statistics_refreshes;
+    }
+    check(statistics_refreshes == 3, "live statistics were not refreshed initially and after each cycle");
     check(text.find("closed cleanly") != std::string::npos, "clean shutdown not reported");
     check(err.str().empty(), "unexpected stderr during monitor run");
     check(probes.load() == 4, "unexpected probe count");
