@@ -25,7 +25,7 @@ add_library(mnm_logging STATIC src/infrastructure/logging/logger.cpp)
 target_include_directories(mnm_logging PUBLIC include)
 target_link_libraries(mnm_logging PUBLIC Threads::Threads)
 
-add_library(mnm_application STATIC src/app/application.cpp src/app/probe_runner.cpp src/app/monitor.cpp src/app/monitoring_statistics.cpp src/app/monitoring_display.cpp src/app/alert_engine.cpp src/app/diagnostics_engine.cpp src/app/quality_analysis.cpp)
+add_library(mnm_application STATIC src/app/application.cpp src/app/probe_runner.cpp src/app/monitor.cpp src/app/monitoring_statistics.cpp src/app/monitoring_display.cpp src/app/alert_engine.cpp src/app/diagnostics_engine.cpp src/app/quality_analysis.cpp src/app/monitoring_session.cpp src/app/history_service.cpp src/app/dashboard_model.cpp src/app/alert_diagnostics_model.cpp src/app/quality_presentation.cpp src/app/history_quality_controller.cpp src/app/gui_settings.cpp)
 target_include_directories(mnm_application PUBLIC include)
 target_link_libraries(mnm_application PRIVATE mnm_core mnm_logging)
 

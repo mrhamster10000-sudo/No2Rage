@@ -58,6 +58,15 @@ void test() {
             expect(Error, 1, 1, 1, static_cast<int>(code), "icmp");
         }
     }
+    for (std::string_view invalid : {"bad_host", "example..com", "256.1.1.1", "-example.com"}) {
+        const auto r = detail::probe_ipv4({std::string(invalid)}, state.stop.get_token(),
+                                          {open_handle, send_echo, close_handle});
+        check(r.status == Error && r.error.value() == ERROR_INVALID_PARAMETER,
+              "invalid target address reached the probe API");
+        check(state.opens == 0 && state.sends == 0 && state.closes == 0,
+              "invalid target address opened an ICMP handle");
+        state = Scenario{};
+    }
     state.replies = 0;
     expect(Error, 1, 1, 1, ERROR_ACCESS_DENIED, std::system_category().name());
     state.fail_open = true;

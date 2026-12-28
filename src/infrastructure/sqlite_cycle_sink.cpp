@@ -66,6 +66,14 @@ void insert_target(sqlite3* db, const Target& t) {
     Statement s(db,"INSERT INTO targets(id,name,ipv4,enabled,timeout_ms) VALUES(?,?,?,?,?)");
     bind_target(s,t); s.insert();
 }
+void ensure_unique_address(sqlite3* db, std::string_view address, std::string_view excluded_id = {}) {
+    Statement s(db, "SELECT id,ipv4 FROM targets");
+    while (s.next()) {
+        if (!excluded_id.empty() && s.string_at(0) == excluded_id) continue;
+        if (same_target_address(s.string_at(1), address))
+            throw std::invalid_argument("duplicate target address: " + std::string(address));
+    }
+}
 const char* status_name(ProbeStatus status) {
     switch (status) {
     case ProbeStatus::Success: return "Success";
@@ -256,15 +264,19 @@ void SqliteCycleSink::add_target(const Target& t) {
     Statement exists(db_.get(),"SELECT 1 FROM targets WHERE id=?");
     exists.text(1,t.id);
     if(exists.next()) throw std::invalid_argument("duplicate target id: " + t.id);
+    ensure_unique_address(db_.get(), t.ipv4);
     insert_target(db_.get(),t);
     tx.commit();
 }
 void SqliteCycleSink::edit_target(const Target& t) {
     TargetManager{}.add(t);
     std::lock_guard lock(mutex_);
+    Transaction tx(db_.get());
+    ensure_unique_address(db_.get(), t.ipv4, t.id);
     Statement s(db_.get(),"UPDATE targets SET name=?2,ipv4=?3,enabled=?4,timeout_ms=?5 WHERE id=?1");
     bind_target(s,t); s.insert();
     if(!sqlite3_changes(db_.get())) throw std::out_of_range("unknown target id: " + t.id);
+    tx.commit();
 }
 bool SqliteCycleSink::remove_target(std::string_view id) {
     std::lock_guard lock(mutex_);
@@ -275,6 +287,16 @@ bool SqliteCycleSink::set_enabled(std::string_view id,bool enabled) {
     std::lock_guard lock(mutex_);
     Statement s(db_.get(),"UPDATE targets SET enabled=? WHERE id=?");
     s.number(1,enabled); s.text(2,id); s.insert(); return sqlite3_changes(db_.get())!=0;
+}
+void SqliteCycleSink::set_all_timeouts(std::chrono::milliseconds timeout) {
+    if (timeout <= std::chrono::milliseconds::zero())
+        throw std::invalid_argument("probe timeout must be positive");
+    std::lock_guard lock(mutex_);
+    Transaction tx(db_.get());
+    Statement s(db_.get(), "UPDATE targets SET timeout_ms=?");
+    s.number(1, timeout.count());
+    s.insert();
+    tx.commit();
 }
 
 bool SqliteCycleSink::deliver(const CycleEvent& event) {

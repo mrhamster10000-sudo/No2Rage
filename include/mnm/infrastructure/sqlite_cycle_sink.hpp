@@ -65,6 +65,8 @@ public:
     void edit_target(const Target& target);
     bool remove_target(std::string_view id);
     bool set_enabled(std::string_view id, bool enabled);
+    // Persists one probe timeout for every stored target in a single transaction.
+    void set_all_timeouts(std::chrono::milliseconds timeout);
 
     // Persistent ID of the currently open session, or 0 after close_session().
     [[nodiscard]] std::int64_t session_id() const;

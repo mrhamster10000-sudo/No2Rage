@@ -29,6 +29,26 @@ add_executable(mnm_quality_analysis_tests test_quality_analysis.cpp)
 target_link_libraries(mnm_quality_analysis_tests PRIVATE mnm_application mnm_core)
 add_test(NAME mnm.quality_analysis COMMAND mnm_quality_analysis_tests)
 
+add_executable(mnm_monitoring_session_tests test_monitoring_session.cpp)
+target_link_libraries(mnm_monitoring_session_tests PRIVATE mnm_application mnm_storage mnm_core mnm_sqlite)
+add_test(NAME mnm.monitoring_session COMMAND mnm_monitoring_session_tests)
+
+add_executable(mnm_history_service_tests test_history_service.cpp)
+target_link_libraries(mnm_history_service_tests PRIVATE mnm_application mnm_storage mnm_core mnm_sqlite)
+add_test(NAME mnm.history_service COMMAND mnm_history_service_tests)
+
+add_executable(mnm_dashboard_model_tests test_dashboard_model.cpp)
+target_link_libraries(mnm_dashboard_model_tests PRIVATE mnm_application mnm_core)
+add_test(NAME mnm.dashboard_model COMMAND mnm_dashboard_model_tests)
+
+add_executable(mnm_alert_diagnostics_model_tests test_alert_diagnostics_model.cpp)
+target_link_libraries(mnm_alert_diagnostics_model_tests PRIVATE mnm_application mnm_core)
+add_test(NAME mnm.alert_diagnostics_model COMMAND mnm_alert_diagnostics_model_tests)
+
+add_executable(mnm_history_quality_tests test_history_quality.cpp)
+target_link_libraries(mnm_history_quality_tests PRIVATE mnm_application mnm_storage mnm_core mnm_sqlite)
+add_test(NAME mnm.history_quality COMMAND mnm_history_quality_tests)
+
 add_executable(mnm_statistics_tests test_statistics.cpp)
 target_link_libraries(mnm_statistics_tests PRIVATE mnm_application mnm_core)
 add_test(NAME mnm.statistics COMMAND mnm_statistics_tests)
@@ -44,6 +64,10 @@ add_test(NAME mnm.runner COMMAND mnm_runner_tests)
 add_executable(mnm_target_tests test_target.cpp)
 target_link_libraries(mnm_target_tests PRIVATE mnm_core)
 add_test(NAME mnm.target COMMAND mnm_target_tests)
+
+add_executable(mnm_gui_settings_tests test_gui_settings.cpp)
+target_link_libraries(mnm_gui_settings_tests PRIVATE mnm_application mnm_storage mnm_core mnm_sqlite)
+add_test(NAME mnm.gui_settings COMMAND mnm_gui_settings_tests)
 
 add_executable(mnm_probe_tests test_probe.cpp)
 target_link_libraries(mnm_probe_tests PRIVATE mnm_core)

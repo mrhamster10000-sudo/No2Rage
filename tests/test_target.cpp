@@ -4,6 +4,7 @@
 #include <set>
 #include <source_location>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace {
@@ -43,6 +44,53 @@ void test_ipv4_validation() {
     }
 }
 
+void test_hostname_and_address_validation() {
+    const std::string label63(63, 'a');
+    const std::string host253 = label63 + "." + label63 + "." + label63 + "." + std::string(61, 'b');
+    const std::string host254 = label63 + "." + label63 + "." + label63 + "." + std::string(62, 'b');
+    check(host253.size() == 253 && is_valid_hostname(host253), "rejected maximum-length hostname");
+    check(host254.size() == 254 && !is_valid_hostname(host254), "accepted overlong hostname");
+
+    for (std::string_view valid : {"localhost", "example.com", "EXAMPLE.COM", "sub-1.example.com",
+                                   "a-b.c-d", "xn--bcher-kva.example", "123.example", "123abc.example"}) {
+        check(is_valid_hostname(valid), "rejected valid hostname");
+        check(is_valid_target_address(valid), "rejected valid domain target");
+    }
+    for (std::string_view invalid : {"", ".", ".example.com", "example.com.", "example..com", "-example.com",
+                                     "example-.com", "example.-com", "exa_mple.com", "example .com",
+                                     " example.com", "example.com ", "example.com\n", "1.2.3", "123",
+                                     "256.1.1.1", "1.2.3.4.5", "example.com:80", "example.com/path",
+                                     "ex\xC3\xA4mple.com"}) {
+        check(!is_valid_hostname(invalid), "accepted invalid hostname");
+    }
+    check(!is_valid_hostname(label63 + std::string(1, 'a') + ".com"), "accepted 64-character label");
+    check(!is_valid_target_address("example..com"), "accepted invalid domain target");
+    check(is_valid_target_address("192.0.2.1"), "rejected IPv4 target address");
+    check(!is_valid_target_address("192.0.2.999"), "accepted invalid numeric target address");
+
+    check(same_target_address("Example.COM", "example.com"), "address comparison must ignore ASCII case");
+    check(same_target_address("192.0.2.1", "192.0.2.1"), "equal IPv4 addresses must compare equal");
+    check(!same_target_address("example.com", "example.org"), "different addresses compared equal");
+    check(!same_target_address("example.com", "example.com."), "address lengths must match");
+}
+
+void test_display_name_validation() {
+    TargetManager manager;
+    manager.add(make_target("long", std::string(128, 'x'), "192.0.2.1"));
+    manager.add(make_target("utf8", "Cafe \xC3\xA9", "192.0.2.2"));
+    check(manager.find("long") != nullptr && manager.find("utf8") != nullptr, "rejected valid display names");
+
+    for (std::string_view invalid : {"", " ", "\t", " leading", "trailing ", "with\ttab", "line\nbreak"}) {
+        rejects_invalid([&] {
+            manager.add(make_target("bad", std::string(invalid), "192.0.2.3"));
+        });
+    }
+    rejects_invalid([&] {
+        manager.add(make_target("too-long", std::string(129, 'x'), "192.0.2.3"));
+    });
+    check(manager.list().size() == 2 && manager.find("bad") == nullptr, "invalid display name was inserted");
+}
+
 void test_default_targets() {
     const auto manager = TargetManager::with_default_targets();
     const auto targets = manager.list();
@@ -63,11 +111,14 @@ void test_add_and_list() {
     TargetManager manager;
     manager.add(make_target("t2", "Second", "192.0.2.2", false, 250ms));
     manager.add(make_target("t1"));
+    manager.add(make_target("d1", "Domain", "Example.COM", true, 900ms));
     const auto targets = manager.list();
-    check(targets.size() == 2, "expected two targets");
+    check(targets.size() == 3, "expected three targets");
     check(targets[0].id == "t2" && targets[0].display_name == "Second" && targets[0].ipv4 == "192.0.2.2" &&
               !targets[0].enabled && targets[0].timeout == 250ms, "first target fields changed");
     check(targets[1].id == "t1" && targets[1].ipv4 == "192.0.2.1", "second target fields changed");
+    check(targets[2].id == "d1" && targets[2].ipv4 == "Example.COM" && targets[2].timeout == 900ms,
+          "domain target fields changed");
     const auto* found = manager.find("t1");
     check(found != nullptr && found->id == "t1" && found->display_name == "Example", "find returned wrong target");
     check(manager.find("missing") == nullptr, "find should return null for unknown id");
@@ -75,10 +126,15 @@ void test_add_and_list() {
 
 void test_add_rejections() {
     auto manager = TargetManager::with_default_targets();
+    manager.add(make_target("d1", "Example", "example.com"));
     const auto before = manager.list();
-    rejects_invalid([&] { manager.add(make_target("default-1")); });
+    rejects_invalid([&] { manager.add(make_target("default-1", "Dup ID", "192.0.2.1")); });
     rejects_invalid([&] { manager.add(make_target("t1", "Name", "256.1.1.1")); });
+    rejects_invalid([&] { manager.add(make_target("t1", "Name", "example..com")); });
+    rejects_invalid([&] { manager.add(make_target("t1", "Name", "bad_host")); });
     rejects_invalid([&] { manager.add(make_target("t1", "Name", "example.com")); });
+    rejects_invalid([&] { manager.add(make_target("t1", "Name", "EXAMPLE.COM")); });
+    rejects_invalid([&] { manager.add(make_target("t1", "Name", "4.2.2.4")); });
     rejects_invalid([&] { manager.add(make_target("t1", "Name", "192.0.2.1", true, 0ms)); });
     rejects_invalid([&] { manager.add(make_target("t1", "Name", "192.0.2.1", true, -5ms)); });
     rejects_invalid([&] { manager.add(make_target("", "Name")); });
@@ -99,13 +155,23 @@ void test_edit() {
               !targets[0].enabled && targets[0].timeout == 2000ms, "edit did not update fields");
     check(targets[1].id == "t2" && targets[1].display_name == "Other", "edit touched another target");
 
+    manager.edit(make_target("t1", "Domain", "Example.COM"));
+    check(manager.find("t1")->ipv4 == "Example.COM", "edit did not accept a domain target");
+    manager.edit(make_target("t1", "Domain", "example.com"));
+    check(manager.find("t1")->ipv4 == "example.com", "edit should exclude its own address from duplicates");
+    manager.edit(make_target("t2", "Renamed", "198.51.100.7", false, 2000ms));
+
+    rejects_invalid([&] { manager.edit(make_target("t1", "Dup", "198.51.100.7", true, 500ms)); });
     rejects_invalid([&] { manager.edit(make_target("t1", "Bad", "999.1.1.1")); });
+    rejects_invalid([&] { manager.edit(make_target("t1", "Bad", "example..com")); });
+    rejects_invalid([&] { manager.edit(make_target("t1", " leading", "192.0.2.1")); });
     rejects_invalid([&] { manager.edit(make_target("t1", "Bad", "192.0.2.1", true, 0ms)); });
     rejects_invalid([&] { manager.edit(make_target("t1", "")); });
     rejects_range([&] { manager.edit(make_target("missing")); });
-    const auto* unchanged = manager.find("t1");
+    const auto* unchanged = manager.find("t2");
     check(unchanged != nullptr && unchanged->display_name == "Renamed" && unchanged->ipv4 == "198.51.100.7" &&
               unchanged->timeout == 2000ms && !unchanged->enabled, "rejected edit modified the target");
+    check(manager.find("t1")->ipv4 == "example.com", "rejected duplicate edit modified the target");
 }
 
 void test_remove() {
@@ -132,6 +198,8 @@ void test_enable_disable() {
 int main() {
     try {
         test_ipv4_validation();
+        test_hostname_and_address_validation();
+        test_display_name_validation();
         test_default_targets();
         test_add_and_list();
         test_add_rejections();

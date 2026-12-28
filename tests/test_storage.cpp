@@ -1,3 +1,4 @@
+#include "mnm/infrastructure/history_reader.hpp"
 #include "mnm/infrastructure/sqlite_cycle_sink.hpp"
 #include <sqlite3.h>
 #include <chrono>
@@ -231,6 +232,120 @@ void test_history() {
     }
 }
 
+void test_history_reader() {
+    Scratch scratch;
+    const auto file = scratch.dir / "history-reader.db";
+    Target a{"A", "Alpha", "192.0.2.1"};
+    Target b{"B", "Beta", "192.0.2.2"};
+    Target c{"C", "Gamma", "192.0.2.3"};
+    const auto utc1 = std::chrono::system_clock::time_point{1735787045000ms};
+    const auto utc2 = std::chrono::system_clock::time_point{1735787046000ms};
+    const auto failure = std::make_error_code(std::errc::timed_out);
+    {
+        SqliteCycleSink sink(file);
+        CycleEvent e1{1, std::chrono::steady_clock::time_point{100ms},
+                      {{a, {a.ipv4, ProbeStatus::Success, 2ms}},
+                       {b, {b.ipv4, ProbeStatus::Timeout}},
+                       {c, {c.ipv4, ProbeStatus::Cancelled}}}};
+        e1.completed_utc = utc1;
+        CycleEvent e2{2, std::chrono::steady_clock::time_point{200ms},
+                      {{a, {a.ipv4, ProbeStatus::Success, 5ms}},
+                       {b, {b.ipv4, ProbeStatus::Error, {}, failure}}}};
+        e2.completed_utc = utc2;
+        check(sink.deliver(e1) && sink.deliver(e2), "history reader fixture delivery failed");
+
+        // Reading while a monitor session is active must not close or alter it.
+        HistoryReader reader(file);
+        const auto samples = reader.load_samples();
+        check(samples.size() == 5, "active history sample count mismatch");
+        check(samples[0].target_id == "A" && samples[0].status == ProbeStatus::Success &&
+                  samples[0].latency == 2ms && samples[0].completed_utc == utc1,
+              "first stored sample mismatch");
+        check(samples[1].target_id == "B" && samples[1].status == ProbeStatus::Timeout &&
+                  !samples[1].latency && samples[1].completed_utc == utc1,
+              "timeout sample mismatch");
+        check(samples[2].target_id == "C" && samples[2].status == ProbeStatus::Cancelled &&
+                  !samples[2].latency,
+              "cancelled sample mismatch");
+        check(samples[3].target_id == "A" && samples[3].status == ProbeStatus::Success &&
+                  samples[3].latency == 5ms && samples[3].completed_utc == utc2,
+              "second cycle success sample mismatch");
+        check(samples[4].target_id == "B" && samples[4].status == ProbeStatus::Error && !samples[4].latency &&
+                  samples[4].completed_utc == utc2,
+              "error sample mismatch");
+        const auto sessions = sink.list_sessions();
+        check(sessions.size() == 1 && sessions[0].state == SessionState::Active,
+              "read-only history access changed the active session");
+        check(sink.close_session(), "read-only history access prevented clean close");
+    }
+
+    // Add one older cycle with a UTC timestamp and one v1-style legacy cycle
+    // without UTC. Only the timestamped records are analyzable.
+    {
+        RawDb raw(file);
+        raw.exec("INSERT INTO monitor_cycles(cycle_id,completed_steady_ns,completed_utc_ms,session_fk) "
+                 "VALUES(50,50000000,1735787040000,NULL);"
+                 "INSERT INTO monitor_cycles(cycle_id,completed_steady_ns,completed_utc_ms,session_fk) "
+                 "VALUES(51,51000000,NULL,NULL);"
+                 "INSERT INTO probe_results(cycle_fk,target_id,status) VALUES(3,'early','Timeout');"
+                 "INSERT INTO probe_results(cycle_fk,target_id,status,latency_ns) "
+                 "VALUES(4,'legacy','Success',1);");
+    }
+
+    int cycles_before = 0, results_before = 0, sessions_before = 0;
+    {
+        Reader before(file);
+        cycles_before = before.scalar("SELECT count(*) FROM monitor_cycles");
+        results_before = before.scalar("SELECT count(*) FROM probe_results");
+        sessions_before = before.scalar("SELECT count(*) FROM app_sessions");
+        check(before.scalar("PRAGMA user_version") == schema_version, "history fixture schema mismatch");
+        check(before.scalar("SELECT count(*) FROM app_sessions WHERE clean=1 AND end_utc_ms IS NOT NULL") == 1,
+              "history fixture session not clean");
+    }
+    {
+        HistoryReader reader(file);
+        const auto samples = reader.load_samples();
+        check(samples.size() == 6, "history reader should include only UTC-timestamped results");
+        check(samples[0].target_id == "early" && samples[0].status == ProbeStatus::Timeout &&
+                  samples[0].completed_utc == std::chrono::system_clock::time_point{1735787040000ms},
+              "history reader must order samples chronologically");
+        check(samples[1].target_id == "A" && samples[1].completed_utc == utc1,
+              "history reader changed first cycle timestamp");
+        check(samples[3].target_id == "C" && samples[3].status == ProbeStatus::Cancelled,
+              "history reader must preserve cancelled results for the analyzer");
+        check(samples[5].target_id == "B" && samples[5].status == ProbeStatus::Error &&
+                  samples[5].completed_utc == utc2,
+              "history reader changed last sample");
+        for (const auto& sample : samples) {
+            check(sample.target_id != "legacy", "legacy result without UTC timestamp was returned");
+        }
+    }
+    {
+        Reader after(file);
+        check(after.scalar("SELECT count(*) FROM monitor_cycles") == cycles_before,
+              "history reader changed cycle count");
+        check(after.scalar("SELECT count(*) FROM probe_results") == results_before,
+              "history reader changed result count");
+        check(after.scalar("SELECT count(*) FROM app_sessions") == sessions_before,
+              "history reader changed session count");
+        check(after.scalar("PRAGMA user_version") == schema_version, "history reader changed schema version");
+        check(after.scalar("SELECT count(*) FROM app_sessions WHERE clean=1 AND end_utc_ms IS NOT NULL") == 1,
+              "history reader changed clean session state");
+        check(after.scalar("SELECT count(*) FROM monitor_cycles WHERE completed_utc_ms=1735787045000") == 1,
+              "history reader changed stored UTC timestamp");
+    }
+
+    const auto missing = scratch.dir / "missing.db";
+    bool threw = false;
+    try {
+        HistoryReader reader(missing);
+        (void)reader.load_samples();
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    check(threw && !fs::exists(missing), "read-only reader must not create a missing database");
+}
+
 void make_fixture(const fs::path& file, int version) {
     RawDb raw(file);
     raw.exec("CREATE TABLE monitor_cycles(id INTEGER PRIMARY KEY, cycle_id INTEGER NOT NULL CHECK(cycle_id > 0), completed_steady_ns INTEGER NOT NULL);");
@@ -346,6 +461,6 @@ void test_migrations() {
 }
 }
 int main() {
-    try { test_targets(); test_storage(); test_sessions(); test_history(); test_migrations(); }
+    try { test_targets(); test_storage(); test_sessions(); test_history(); test_history_reader(); test_migrations(); }
     catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }
