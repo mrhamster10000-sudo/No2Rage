@@ -121,6 +121,7 @@ void test_aggregation_metrics_and_cancellation() {
     check(cancelled_only.attempted == 0 && cancelled_only.successful == 0 && cancelled_only.timeouts == 0 &&
               cancelled_only.errors == 0 && cancelled_only.packet_loss_percent == 0.0 &&
               !cancelled_only.min_latency && !cancelled_only.average_latency && !cancelled_only.max_latency &&
+              !cancelled_only.average_jitter && !cancelled_only.max_jitter && cancelled_only.jitter_samples == 0 &&
               cancelled_only.consecutive_failures == 0,
           "cancelled probe must not count as an attempt");
     check(stats.snapshots().size() == 1, "cancelled-only target must not appear in snapshots");
@@ -131,6 +132,7 @@ void test_aggregation_metrics_and_cancellation() {
     check(b.attempted == 2 && b.successful == 0 && b.timeouts == 1 && b.errors == 1, "all-failure counts mismatch");
     check_close(b.packet_loss_percent, 100.0, "all-failure packet loss mismatch");
     check(!b.min_latency && !b.average_latency && !b.max_latency, "failed target must have no latency");
+    check(b.jitter_samples == 0 && !b.average_jitter && !b.max_jitter, "failed target must have no jitter");
     check(b.consecutive_failures == 2, "all-failure consecutive failures mismatch");
 
     const auto all = stats.snapshots();
@@ -139,6 +141,208 @@ void test_aggregation_metrics_and_cancellation() {
     stats.reset();
     check(stats.snapshots().empty(), "reset must clear all entries");
     check(stats.snapshot("a").attempted == 0, "reset must clear target statistics");
+}
+
+void test_jitter_metrics_and_reset() {
+    MonitoringStatistics stats;
+    stats.record("a", success("a", 10ms));
+    auto a = stats.snapshot("a");
+    check(a.jitter_samples == 0 && !a.average_jitter && !a.max_jitter,
+          "single successful sample must not produce jitter");
+
+    stats.record("a", timeout("a"));
+    stats.record("a", error("a"));
+    stats.record("a", cancelled("a"));
+    a = stats.snapshot("a");
+    check(a.jitter_samples == 0 && !a.average_jitter && !a.max_jitter,
+          "timeout, error and cancellation must not produce jitter");
+
+    stats.record("a", success("a", 30ms));
+    a = stats.snapshot("a");
+    check(a.jitter_samples == 1 && a.average_jitter == 20ms && a.max_jitter == 20ms,
+          "jitter across a failure gap mismatch");
+
+    stats.record("a", success("a", 25ms));
+    stats.record("a", cancelled("a"));
+    a = stats.snapshot("a");
+    check(a.jitter_samples == 2 && a.average_jitter == 12500us && a.max_jitter == 20ms,
+          "absolute-difference jitter mismatch");
+    check(a.attempted == 5 && a.successful == 3, "cancelled probe changed attempted or successful counts");
+
+    stats.reset();
+    a = stats.snapshot("a");
+    check(a.attempted == 0 && a.jitter_samples == 0 && !a.average_jitter && !a.max_jitter,
+          "reset must clear jitter statistics");
+
+    stats.record("a", success("a", 50ms));
+    a = stats.snapshot("a");
+    check(a.jitter_samples == 0 && !a.average_jitter && !a.max_jitter,
+          "reset must clear the previous successful latency baseline");
+    stats.record("a", success("a", 40ms));
+    a = stats.snapshot("a");
+    check(a.jitter_samples == 1 && a.average_jitter == 10ms && a.max_jitter == 10ms,
+          "jitter after reset mismatch");
+}
+
+void test_intermittent_loss_detection_and_reset() {
+    MonitoringStatistics stats;
+    auto a = stats.snapshot("a");
+    check(a.current_timeout_streak == 0 && a.longest_timeout_streak == 0 &&
+              a.intermittent_loss_events == 0 && a.isolated_timeouts == 0 && a.timeout_bursts == 0 &&
+              a.recoveries == 0,
+          "initial loss detection state must be zero");
+
+    stats.record("a", success("a", 10ms));
+    a = stats.snapshot("a");
+    check(a.intermittent_loss_events == 0 && a.recoveries == 0, "success alone must not detect loss");
+
+    stats.record("a", timeout("a"));
+    a = stats.snapshot("a");
+    check(a.current_timeout_streak == 1 && a.longest_timeout_streak == 1 &&
+              a.intermittent_loss_events == 1 && a.isolated_timeouts == 1 && a.timeout_bursts == 0 &&
+              a.recoveries == 0,
+          "isolated timeout detection mismatch");
+
+    stats.record("a", cancelled("a"));
+    a = stats.snapshot("a");
+    check(a.current_timeout_streak == 1 && a.intermittent_loss_events == 1 && a.isolated_timeouts == 1 &&
+              a.attempted == 2,
+          "cancelled probe must not change timeout detection");
+
+    stats.record("a", success("a", 10ms));
+    a = stats.snapshot("a");
+    check(a.current_timeout_streak == 0 && a.longest_timeout_streak == 1 &&
+              a.intermittent_loss_events == 1 && a.isolated_timeouts == 1 && a.timeout_bursts == 0 &&
+              a.recoveries == 1,
+          "recovery after isolated timeout mismatch");
+
+    stats.record("a", timeout("a"));
+    stats.record("a", timeout("a"));
+    stats.record("a", timeout("a"));
+    a = stats.snapshot("a");
+    check(a.current_timeout_streak == 3 && a.longest_timeout_streak == 3 &&
+              a.intermittent_loss_events == 2 && a.isolated_timeouts == 1 && a.timeout_bursts == 1 &&
+              a.recoveries == 1,
+          "timeout burst detection mismatch");
+    stats.record("a", success("a", 10ms));
+    a = stats.snapshot("a");
+    check(a.current_timeout_streak == 0 && a.longest_timeout_streak == 3 &&
+              a.intermittent_loss_events == 2 && a.isolated_timeouts == 1 && a.timeout_bursts == 1 &&
+              a.recoveries == 2,
+          "recovery after timeout burst mismatch");
+
+    stats.record("a", timeout("a"));
+    stats.record("a", error("a"));
+    a = stats.snapshot("a");
+    check(a.current_timeout_streak == 0 && a.longest_timeout_streak == 3 &&
+              a.intermittent_loss_events == 3 && a.isolated_timeouts == 2 && a.timeout_bursts == 1 &&
+              a.recoveries == 2 && a.timeouts == 5 && a.errors == 1,
+          "probe error must break timeout streak without recovery or packet loss");
+    stats.record("a", cancelled("a"));
+    a = stats.snapshot("a");
+    check(a.current_timeout_streak == 0 && a.intermittent_loss_events == 3 && a.errors == 1,
+          "cancelled probe must not change detection after error");
+    stats.record("a", success("a", 10ms));
+    a = stats.snapshot("a");
+    check(a.recoveries == 2 && a.intermittent_loss_events == 3 && a.isolated_timeouts == 2 &&
+              a.timeout_bursts == 1,
+          "success after error must not count as timeout recovery");
+
+    stats.record("a", timeout("a"));
+    a = stats.snapshot("a");
+    check(a.current_timeout_streak == 1 && a.intermittent_loss_events == 4 && a.isolated_timeouts == 3,
+          "new loss episode after recovery mismatch");
+    stats.reset();
+    a = stats.snapshot("a");
+    check(a.current_timeout_streak == 0 && a.longest_timeout_streak == 0 &&
+              a.intermittent_loss_events == 0 && a.isolated_timeouts == 0 && a.timeout_bursts == 0 &&
+              a.recoveries == 0,
+          "reset must clear loss detection state");
+    stats.record("a", success("a", 10ms));
+    a = stats.snapshot("a");
+    check(a.recoveries == 0 && a.intermittent_loss_events == 0,
+          "success after reset must not count as recovery");
+    stats.record("a", timeout("a"));
+    a = stats.snapshot("a");
+    check(a.current_timeout_streak == 1 && a.longest_timeout_streak == 1 &&
+              a.intermittent_loss_events == 1 && a.isolated_timeouts == 1 && a.timeout_bursts == 0 &&
+              a.recoveries == 0,
+          "loss detection after reset mismatch");
+}
+
+void test_controller_jitter_and_restart() {
+    TargetManager manager;
+    manager.add({"a", "Alpha", "192.0.2.1", true, 100ms});
+    int calls = 0;
+    FakeProbeSource source([&](const ProbeRequest& request, std::stop_token) {
+        switch (++calls) {
+        case 1: return success(request.target, 10ms);
+        case 2: return timeout(request.target);
+        case 3: return success(request.target, 30ms);
+        case 4: return error(request.target);
+        case 5: return success(request.target, 50ms);
+        case 6: return cancelled(request.target);
+        case 7: return success(request.target, 70ms);
+        case 8: return success(request.target, 90ms);
+        default: return success(request.target, 70ms);
+        }
+    });
+    ManualClock clock{base};
+    MonitorController controller(manager, source, {.interval = 100ms, .clock = &clock});
+    check(controller.start(), "controller start failed");
+
+    check(clock.wait_for_deadline_count(1), "cycle 1 did not complete");
+    clock.release_wait(0);
+    check(clock.wait_for_deadline_count(2), "cycle 2 did not complete");
+    clock.release_wait(1);
+    check(clock.wait_for_deadline_count(3), "cycle 3 did not complete");
+    auto snapshot = controller.statistics().snapshot("a");
+    check(snapshot.jitter_samples == 1 && snapshot.average_jitter == 20ms && snapshot.max_jitter == 20ms,
+          "jitter did not survive timeout");
+    check(snapshot.current_timeout_streak == 0 && snapshot.longest_timeout_streak == 1 &&
+              snapshot.intermittent_loss_events == 1 && snapshot.isolated_timeouts == 1 &&
+              snapshot.timeout_bursts == 0 && snapshot.recoveries == 1,
+          "isolated timeout recovery detection mismatch");
+    clock.release_wait(2);
+    check(clock.wait_for_deadline_count(4), "cycle 4 did not complete");
+    clock.release_wait(3);
+    check(clock.wait_for_deadline_count(5), "cycle 5 did not complete");
+    snapshot = controller.statistics().snapshot("a");
+    check(snapshot.jitter_samples == 2 && snapshot.average_jitter == 20ms && snapshot.max_jitter == 20ms,
+          "jitter did not survive error");
+    check(snapshot.attempted == 5 && snapshot.successful == 3 && snapshot.timeouts == 1 && snapshot.errors == 1,
+          "counts before cancellation mismatch");
+    clock.release_wait(4);
+    check(clock.wait_for_deadline_count(6), "cycle 6 did not complete");
+    snapshot = controller.statistics().snapshot("a");
+    check(snapshot.attempted == 5 && snapshot.jitter_samples == 2 && snapshot.average_jitter == 20ms &&
+              snapshot.max_jitter == 20ms,
+          "cancelled probe changed jitter or attempts");
+    clock.release_wait(5);
+    check(clock.wait_for_deadline_count(7), "cycle 7 did not complete");
+    snapshot = controller.statistics().snapshot("a");
+    check(snapshot.jitter_samples == 3 && snapshot.average_jitter == 20ms && snapshot.max_jitter == 20ms,
+          "jitter after cancellation mismatch");
+    controller.stop();
+
+    check(controller.start(), "controller restart failed");
+    check(clock.wait_for_deadline_count(8), "cycle 8 did not complete");
+    snapshot = controller.statistics().snapshot("a");
+    check(snapshot.attempted == 1 && snapshot.successful == 1 && snapshot.jitter_samples == 0 &&
+              !snapshot.average_jitter && !snapshot.max_jitter && snapshot.average_latency == 90ms,
+          "restart must clear jitter and its latency baseline");
+    check(snapshot.current_timeout_streak == 0 && snapshot.longest_timeout_streak == 0 &&
+              snapshot.intermittent_loss_events == 0 && snapshot.isolated_timeouts == 0 &&
+              snapshot.timeout_bursts == 0 && snapshot.recoveries == 0,
+          "restart must clear loss detection state");
+    clock.release_wait(7);
+    check(clock.wait_for_deadline_count(9), "cycle 9 did not complete");
+    snapshot = controller.statistics().snapshot("a");
+    check(snapshot.attempted == 2 && snapshot.jitter_samples == 1 && snapshot.average_jitter == 20ms &&
+              snapshot.max_jitter == 20ms && snapshot.min_latency == 70ms && snapshot.average_latency == 80ms &&
+              snapshot.max_latency == 90ms,
+          "jitter after restart mismatch");
+    controller.stop();
 }
 
 void test_target_id_keying() {
@@ -233,6 +437,9 @@ void test_controller_tracks_and_resets() {
 int main() {
     try {
         test_aggregation_metrics_and_cancellation();
+        test_jitter_metrics_and_reset();
+        test_intermittent_loss_detection_and_reset();
+        test_controller_jitter_and_restart();
         test_target_id_keying();
         test_thread_safe_recording();
         test_controller_tracks_and_resets();

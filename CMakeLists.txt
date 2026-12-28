@@ -25,17 +25,17 @@ add_library(mnm_logging STATIC src/infrastructure/logging/logger.cpp)
 target_include_directories(mnm_logging PUBLIC include)
 target_link_libraries(mnm_logging PUBLIC Threads::Threads)
 
-add_library(mnm_application STATIC src/app/application.cpp src/app/probe_runner.cpp src/app/monitor.cpp src/app/monitoring_statistics.cpp src/app/monitoring_display.cpp)
+add_library(mnm_application STATIC src/app/application.cpp src/app/probe_runner.cpp src/app/monitor.cpp src/app/monitoring_statistics.cpp src/app/monitoring_display.cpp src/app/alert_engine.cpp src/app/diagnostics_engine.cpp src/app/quality_analysis.cpp)
 target_include_directories(mnm_application PUBLIC include)
 target_link_libraries(mnm_application PRIVATE mnm_core mnm_logging)
 
 if(WIN32)
     add_library(mnm_icmp STATIC src/infrastructure/windows_icmp_probe.cpp)
     target_link_libraries(mnm_icmp PUBLIC mnm_core PRIVATE iphlpapi ws2_32)
-    target_link_libraries(mnm_application PRIVATE mnm_icmp)
+    target_link_libraries(mnm_application PRIVATE mnm_icmp user32)
 endif()
 
-add_library(mnm_storage STATIC src/infrastructure/sqlite_cycle_sink.cpp src/infrastructure/instance_lock.cpp)
+add_library(mnm_storage STATIC src/infrastructure/sqlite_cycle_sink.cpp src/infrastructure/instance_lock.cpp src/infrastructure/history_reader.cpp)
 target_link_libraries(mnm_storage PUBLIC mnm_core PRIVATE mnm_sqlite)
 target_link_libraries(mnm_application PRIVATE mnm_storage)
 

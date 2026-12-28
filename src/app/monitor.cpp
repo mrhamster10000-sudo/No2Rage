@@ -33,6 +33,9 @@ MonitorController::MonitorController(const TargetManager& targets, const ProbeSo
     : targets_(targets), source_(source), options_(std::move(options)) {
     if (options_.interval <= std::chrono::milliseconds::zero())
         throw std::invalid_argument("monitor interval must be positive");
+    if (options_.initial_cycle_id == 0)
+        throw std::invalid_argument("initial cycle id must be positive");
+    next_cycle_id_ = options_.initial_cycle_id - 1;
 }
 
 MonitorController::~MonitorController() {

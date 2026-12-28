@@ -1,11 +1,16 @@
 #pragma once
 
+#include "mnm/app/quality_analysis.hpp"
+
 #include <functional>
 #include <iosfwd>
 #include <span>
 #include <string_view>
 
 namespace mnm {
+class AlertSoundNotifier;
+class AlertVisualNotifier;
+class DiagnosticEngine;
 class MonitorClock;
 class ProbeSource;
 
@@ -17,6 +22,16 @@ struct ApplicationDependencies {
     // Called on the monitor thread after the controller starts. Receives a
     // thread-safe callback that requests the same graceful shutdown as Ctrl+C.
     std::function<void(std::function<void()>)> on_monitor_started;
+    // Optional alert notification overrides for --monitor. Null selects the
+    // native Windows sound and console-stream visual notifiers.
+    AlertSoundNotifier* alert_sound = nullptr;
+    AlertVisualNotifier* alert_visual = nullptr;
+    // Optional diagnostic engine override for --monitor. Null selects the
+    // built-in read-only diagnostic engine. Must outlive run_application().
+    DiagnosticEngine* diagnostic_engine = nullptr;
+    // Optional local-time mapping override for --analyze. Empty selects the
+    // Windows local timezone.
+    LocalTimeMapper analysis_local_time;
 };
 
 // Arguments exclude the executable name. Diagnostics and console logs go to err.

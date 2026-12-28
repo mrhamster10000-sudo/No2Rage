@@ -23,16 +23,44 @@ void MonitoringStatistics::record(std::string_view target_id, const ProbeResult&
             accumulator.total_latency += std::chrono::duration_cast<std::chrono::nanoseconds>(latency);
             if (!accumulator.min_latency || latency < *accumulator.min_latency) accumulator.min_latency = latency;
             if (!accumulator.max_latency || latency > *accumulator.max_latency) accumulator.max_latency = latency;
+            if (accumulator.last_success_latency) {
+                const auto difference = latency >= *accumulator.last_success_latency
+                                            ? latency - *accumulator.last_success_latency
+                                            : *accumulator.last_success_latency - latency;
+                ++accumulator.jitter_samples;
+                accumulator.total_jitter +=
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(difference);
+                if (!accumulator.max_jitter || difference > *accumulator.max_jitter) {
+                    accumulator.max_jitter = difference;
+                }
+            }
+            accumulator.last_success_latency = latency;
+        }
+        if (accumulator.current_timeout_streak > 0) {
+            ++accumulator.recoveries;
+            accumulator.current_timeout_streak = 0;
         }
         accumulator.consecutive_failures = 0;
         break;
     case ProbeStatus::Timeout:
         ++accumulator.timeouts;
         ++accumulator.consecutive_failures;
+        ++accumulator.current_timeout_streak;
+        if (accumulator.current_timeout_streak > accumulator.longest_timeout_streak) {
+            accumulator.longest_timeout_streak = accumulator.current_timeout_streak;
+        }
+        if (accumulator.current_timeout_streak == 1) {
+            ++accumulator.intermittent_loss_events;
+            ++accumulator.isolated_timeouts;
+        } else if (accumulator.current_timeout_streak == 2) {
+            --accumulator.isolated_timeouts;
+            ++accumulator.timeout_bursts;
+        }
         break;
     case ProbeStatus::Error:
         ++accumulator.errors;
         ++accumulator.consecutive_failures;
+        accumulator.current_timeout_streak = 0;
         break;
     case ProbeStatus::Cancelled:
         break;
@@ -80,6 +108,19 @@ TargetMonitoringStatistics MonitoringStatistics::make_snapshot(std::string_view 
             accumulator.total_latency / static_cast<std::chrono::nanoseconds::rep>(accumulator.successful);
         result.average_latency = std::chrono::duration_cast<ProbeLatency>(average_ns);
     }
+    result.jitter_samples = accumulator.jitter_samples;
+    result.max_jitter = accumulator.max_jitter;
+    if (accumulator.jitter_samples > 0) {
+        const auto average_ns =
+            accumulator.total_jitter / static_cast<std::chrono::nanoseconds::rep>(accumulator.jitter_samples);
+        result.average_jitter = std::chrono::duration_cast<ProbeLatency>(average_ns);
+    }
+    result.current_timeout_streak = accumulator.current_timeout_streak;
+    result.longest_timeout_streak = accumulator.longest_timeout_streak;
+    result.intermittent_loss_events = accumulator.intermittent_loss_events;
+    result.isolated_timeouts = accumulator.isolated_timeouts;
+    result.timeout_bursts = accumulator.timeout_bursts;
+    result.recoveries = accumulator.recoveries;
     return result;
 }
 }

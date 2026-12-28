@@ -15,6 +15,10 @@
 namespace mnm {
 // Immutable snapshot of one target's statistics for the current monitoring
 // session. Latency values are present only after at least one success.
+// Jitter is the absolute difference between consecutive successful latency
+// samples. Timeout, error and cancelled probes add no jitter sample and keep
+// the previous successful latency as the baseline for the next success.
+// average_jitter and max_jitter are present only when jitter_samples > 0.
 struct TargetMonitoringStatistics {
     std::string target_id;
     std::uint64_t attempted = 0;
@@ -26,11 +30,25 @@ struct TargetMonitoringStatistics {
     std::optional<ProbeLatency> average_latency;
     std::optional<ProbeLatency> max_latency;
     std::uint64_t consecutive_failures = 0;
+    std::uint64_t jitter_samples = 0;
+    std::optional<ProbeLatency> average_jitter;
+    std::optional<ProbeLatency> max_jitter;
+    // Intermittent timeout-based loss detection. Probe errors are not counted
+    // as packet loss; a success ending an active timeout streak counts as a
+    // recovery. Each timeout streak is classified as isolated (length 1) or a
+    // burst (length >= 2), updating as the streak grows.
+    std::uint64_t current_timeout_streak = 0;
+    std::uint64_t longest_timeout_streak = 0;
+    std::uint64_t intermittent_loss_events = 0;
+    std::uint64_t isolated_timeouts = 0;
+    std::uint64_t timeout_bursts = 0;
+    std::uint64_t recoveries = 0;
 };
 
 // Thread-safe per-target statistics collector. Cancelled probes are ignored
-// completely; they are neither attempts nor failures and do not reset the
-// consecutive-failure count. Call reset() when a new monitoring session starts.
+// completely; they are neither attempts nor failures, do not reset the
+// consecutive-failure count, and do not affect jitter. Call reset() when a new
+// monitoring session starts.
 class MonitoringStatistics final {
 public:
     MonitoringStatistics() = default;
@@ -57,6 +75,16 @@ private:
         std::chrono::nanoseconds total_latency{0};
         std::optional<ProbeLatency> min_latency;
         std::optional<ProbeLatency> max_latency;
+        std::uint64_t jitter_samples = 0;
+        std::chrono::nanoseconds total_jitter{0};
+        std::optional<ProbeLatency> max_jitter;
+        std::optional<ProbeLatency> last_success_latency;
+        std::uint64_t current_timeout_streak = 0;
+        std::uint64_t longest_timeout_streak = 0;
+        std::uint64_t intermittent_loss_events = 0;
+        std::uint64_t isolated_timeouts = 0;
+        std::uint64_t timeout_bursts = 0;
+        std::uint64_t recoveries = 0;
     };
 
     [[nodiscard]] static TargetMonitoringStatistics make_snapshot(std::string_view target_id,

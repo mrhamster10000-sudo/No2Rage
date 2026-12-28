@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -40,6 +41,14 @@ std::string line_with(const std::string& text, const std::string& marker) {
     const auto first = begin == std::string::npos ? 0 : begin + 1;
     const auto end = text.find('\n', start);
     return text.substr(first, end == std::string::npos ? std::string::npos : end - first);
+}
+
+std::vector<std::string> split_tokens(const std::string& line) {
+    std::vector<std::string> result;
+    std::istringstream input(line);
+    std::string token;
+    while (input >> token) result.push_back(token);
+    return result;
 }
 
 void test_connection_status_transitions() {
@@ -120,6 +129,66 @@ void test_table_formatting_and_metrics() {
           "disabled target must not be displayed");
     check(text.find("Alpha") < text.find("Beta") && text.find("Beta") < text.find("Gamma"),
           "targets must retain manager order");
+
+    const auto jitter_position = text.find("Jitter statistics:\n");
+    check(jitter_position != std::string::npos, "jitter statistics title missing");
+    const auto jitter_text = text.substr(jitter_position);
+    const auto jitter_header = line_with(jitter_text, "Jitter samples");
+    check(jitter_header.find("Target") != std::string::npos &&
+              jitter_header.find("Jitter samples") != std::string::npos &&
+              jitter_header.find("Avg jitter (ms)") != std::string::npos &&
+              jitter_header.find("Max jitter (ms)") != std::string::npos,
+          "jitter header missing a required column");
+
+    const auto alpha_jitter = split_tokens(line_with(jitter_text, "Alpha (a) 192.0.2.1"));
+    check(alpha_jitter.size() == 6 && alpha_jitter[3] == "1" && alpha_jitter[4] == "10.00" &&
+              alpha_jitter[5] == "10.00",
+          "alpha jitter values mismatch");
+    const auto beta_jitter = split_tokens(line_with(jitter_text, "Beta (b) 192.0.2.2"));
+    check(beta_jitter.size() == 6 && beta_jitter[3] == "0" && beta_jitter[4] == "-" && beta_jitter[5] == "-",
+          "beta jitter values mismatch");
+    const auto gamma_jitter = split_tokens(line_with(jitter_text, "Gamma (c) 192.0.2.4"));
+    check(gamma_jitter.size() == 6 && gamma_jitter[3] == "0" && gamma_jitter[4] == "-" &&
+              gamma_jitter[5] == "-",
+          "pending target jitter values mismatch");
+    check(jitter_text.find("Disabled") == std::string::npos && jitter_text.find("192.0.2.3") == std::string::npos,
+          "disabled target must not appear in jitter statistics");
+    check(jitter_text.find("Alpha") < jitter_text.find("Beta") && jitter_text.find("Beta") < jitter_text.find("Gamma"),
+          "jitter targets must retain manager order");
+
+    const auto detection_position = text.find("Intermittent loss detection:\n");
+    check(detection_position != std::string::npos, "loss detection title missing");
+    const auto detection_text = text.substr(detection_position);
+    const auto detection_header = line_with(detection_text, "Loss events");
+    check(detection_header.find("Target") != std::string::npos &&
+              detection_header.find("Loss events") != std::string::npos &&
+              detection_header.find("Isolated") != std::string::npos &&
+              detection_header.find("Bursts") != std::string::npos &&
+              detection_header.find("Timeout streak cur / max") != std::string::npos &&
+              detection_header.find("Recoveries") != std::string::npos,
+          "loss detection header missing a required column");
+
+    const auto alpha_detection = split_tokens(line_with(detection_text, "Alpha (a) 192.0.2.1"));
+    check(alpha_detection.size() == 10 && alpha_detection[3] == "1" && alpha_detection[4] == "1" &&
+              alpha_detection[5] == "0" && alpha_detection[6] == "0" && alpha_detection[7] == "/" &&
+              alpha_detection[8] == "1" && alpha_detection[9] == "0",
+          "alpha loss detection values mismatch");
+    const auto beta_detection = split_tokens(line_with(detection_text, "Beta (b) 192.0.2.2"));
+    check(beta_detection.size() == 10 && beta_detection[3] == "1" && beta_detection[4] == "1" &&
+              beta_detection[5] == "0" && beta_detection[6] == "0" && beta_detection[7] == "/" &&
+              beta_detection[8] == "1" && beta_detection[9] == "1",
+          "beta loss detection values mismatch");
+    const auto gamma_detection = split_tokens(line_with(detection_text, "Gamma (c) 192.0.2.4"));
+    check(gamma_detection.size() == 10 && gamma_detection[3] == "0" && gamma_detection[4] == "0" &&
+              gamma_detection[5] == "0" && gamma_detection[6] == "0" && gamma_detection[7] == "/" &&
+              gamma_detection[8] == "0" && gamma_detection[9] == "0",
+          "pending target loss detection values mismatch");
+    check(detection_text.find("Disabled") == std::string::npos &&
+              detection_text.find("192.0.2.3") == std::string::npos,
+          "disabled target must not appear in loss detection");
+    check(detection_text.find("Alpha") < detection_text.find("Beta") &&
+              detection_text.find("Beta") < detection_text.find("Gamma"),
+          "loss detection targets must retain manager order");
 }
 
 void test_failure_only_and_all_loss_formatting() {
@@ -137,6 +206,18 @@ void test_failure_only_and_all_loss_formatting() {
     check(line.find("100.00%") != std::string::npos, "failure-only packet loss mismatch");
     check(line.find("- / - / -") != std::string::npos, "failure-only latency must be dashes");
     check(line.ends_with(" 3"), "consecutive failures mismatch");
+
+    const auto jitter_text = text.substr(text.find("Jitter statistics:\n"));
+    const auto jitter_line = split_tokens(line_with(jitter_text, "Down (down) 198.51.100.1"));
+    check(jitter_line.size() == 6 && jitter_line[3] == "0" && jitter_line[4] == "-" && jitter_line[5] == "-",
+          "failure-only target jitter must have zero samples and dashes");
+
+    const auto detection_text = text.substr(text.find("Intermittent loss detection:\n"));
+    const auto detection_line = split_tokens(line_with(detection_text, "Down (down) 198.51.100.1"));
+    check(detection_line.size() == 10 && detection_line[3] == "1" && detection_line[4] == "1" &&
+              detection_line[5] == "0" && detection_line[6] == "0" && detection_line[7] == "/" &&
+              detection_line[8] == "1" && detection_line[9] == "0",
+          "failure-only loss detection values mismatch");
 }
 
 void test_no_enabled_targets() {

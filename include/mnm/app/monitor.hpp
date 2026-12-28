@@ -40,6 +40,11 @@ struct MonitorOptions {
     // Must outlive the controller. Returning false or throwing counts as a
     // delivery failure; monitoring continues and scheduling is unaffected.
     CycleEventSink* sink = nullptr;
+    // First cycle ID assigned by this controller. Later IDs continue from the
+    // controller's own counter (including after stop()/start()). Defaults to 1
+    // for the CLI; facades that reuse one SQLite session across controller
+    // instances can continue the session's sequence so persistence stays unique.
+    CycleId initial_cycle_id = 1;
 };
 
 // Runs sequential probe cycles for enabled targets on a single worker thread.
