@@ -425,6 +425,9 @@ FodyWeavers.xsd
 # Official VS Code C# Dev Kit Extension exclusion
 #*.lscache
 
+# Portable Windows release output
+/dist/
+
 # Project-specific exclusions (C++ monitor, SQLite data, local files)
 # Build outputs and CMake/IDE state
 /build*/
@@ -450,6 +453,8 @@ compile_commands.json
 /integration-test-*/
 /storage-test-*/
 /mnm-test-*/
+# Required Stage 5.2 GUI source directory name (not a Visual Studio output folder).
+!/src/ui/win32/
 # Backups and temporary files
 *.bak
 *.backup

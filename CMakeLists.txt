@@ -1,6 +1,12 @@
 cmake_minimum_required(VERSION 3.20)
 project(MobinNetworkMonitor LANGUAGES C CXX)
 
+# The portable Windows package ships without a VC++ redistributable: link the
+# MSVC runtime and C++ standard library statically. Debug keeps the debug CRT.
+if(MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
 # Upstream amalgamation is C; keep project C++ warning switches off this target.
 add_library(mnm_sqlite STATIC third_party/sqlite/sqlite3.c)
 target_include_directories(mnm_sqlite PUBLIC third_party/sqlite)
@@ -69,4 +75,16 @@ endif()
 include(CTest)
 if(BUILD_TESTING)
     add_subdirectory(tests)
+endif()
+
+if(WIN32 AND MSVC)
+    # Build the portable x64 Release ZIP with:
+    #   cmake --build build --config Release --target package_windows
+    add_custom_target(package_windows
+        COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/scripts/package_windows.ps1"
+                -BuildDir "${CMAKE_BINARY_DIR}" -Config Release -SourceDir "${CMAKE_CURRENT_SOURCE_DIR}"
+        DEPENDS mnm_gui_app mnm_app
+        COMMENT "Packaging portable Windows x64 Release ZIP (dist/)"
+        VERBATIM
+    )
 endif()
