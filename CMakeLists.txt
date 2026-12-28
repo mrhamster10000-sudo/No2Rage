@@ -42,6 +42,30 @@ target_link_libraries(mnm_application PRIVATE mnm_storage)
 add_executable(mnm_app src/main.cpp)
 target_link_libraries(mnm_app PRIVATE mnm_application)
 
+if(WIN32)
+    enable_language(RC)
+    # Native Windows GUI dashboard. Monitoring, database and history work stays
+    # in mnm_application/background threads; GUI sources live only under src/ui/win32.
+    add_executable(mnm_gui_app WIN32
+        src/ui/win32/main.cpp
+        src/ui/win32/app_window.cpp
+        src/ui/win32/dashboard_view.cpp
+        src/ui/win32/graphics_resources.cpp
+        src/ui/win32/monitoring_host.cpp
+        src/ui/win32/resources.rc
+    )
+    target_include_directories(mnm_gui_app PRIVATE src/ui/win32)
+    target_compile_definitions(mnm_gui_app PRIVATE
+        UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00 WINVER=0x0A00
+    )
+    target_link_libraries(mnm_gui_app PRIVATE mnm_application d2d1 dwrite user32)
+    if(MSVC)
+        # The manifest is embedded by resources.rc; suppress the linker's
+        # separate default manifest so CVTRES does not see duplicate ID 1.
+        target_link_options(mnm_gui_app PRIVATE /MANIFEST:NO)
+    endif()
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
     add_subdirectory(tests)

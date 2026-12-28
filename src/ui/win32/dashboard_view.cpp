@@ -1,0 +1,2783 @@
+#include "dashboard_view.hpp"
+
+#include "mnm/app/quality_presentation.hpp"
+
+#include <d2d1helper.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <ctime>
+#include <cwchar>
+#include <iomanip>
+#include <iterator>
+#include <locale>
+#include <sstream>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace mnm::ui::win32 {
+namespace {
+constexpr wchar_t kFontFamily[] = L"Segoe UI";
+constexpr float kMargin = 22.0f;
+constexpr float kGap = 12.0f;
+constexpr float kButtonWidth = 104.0f;
+constexpr float kButtonHeight = 34.0f;
+constexpr float kButtonGap = 8.0f;
+constexpr float kStatusTop = 66.0f;
+constexpr float kKpiHeight = 72.0f;
+constexpr float kKpiGap = 10.0f;
+constexpr float kBannerHeight = 24.0f;
+constexpr float kBannerGap = 8.0f;
+constexpr float kContentGap = 10.0f;
+constexpr float kTableTitleHeight = 52.0f;
+constexpr float kRowHeight = 30.0f;
+constexpr float kChartMinHeight = 160.0f;
+constexpr float kSidebarMinWidth = 300.0f;
+constexpr float kSidebarMaxWidth = 400.0f;
+constexpr float kSidebarGap = 12.0f;
+constexpr float kAlertRowHeight = 58.0f;
+constexpr float kDiagnosticRowHeight = 68.0f;
+constexpr float kNavButtonWidth = 76.0f;
+constexpr float kNavButtonHeight = 28.0f;
+constexpr float kNavButtonGap = 6.0f;
+constexpr float kNavGap = 16.0f;
+constexpr float kNavTop = 20.0f;
+constexpr float kManageToolbarHeight = 56.0f;
+constexpr float kTargetRowHeight = 44.0f;
+constexpr float kManageButtonHeight = 36.0f;
+constexpr float kRangeButtonWidth = 52.0f;
+constexpr float kRangeButtonGap = 6.0f;
+constexpr float kHistoryRowHeight = 42.0f;
+constexpr float kHistoryToolbarHeight = 56.0f;
+constexpr float kQualityToolbarHeight = 56.0f;
+constexpr float kQualityInfoHeight = 112.0f;
+constexpr std::size_t kHistoryVisibleSessions = history_session_page_size;
+
+// ---------------------------------------------------------------------------
+// Design tokens and themes. Every surface, text and state colour comes from
+// the active palette; dark is the default and light is persisted via settings.
+// ---------------------------------------------------------------------------
+struct Palette {
+    UINT32 bg = 0;
+    UINT32 header = 0;
+    UINT32 surface = 0;
+    UINT32 surface_alt = 0;
+    UINT32 border = 0;
+    UINT32 grid = 0;
+    UINT32 divider = 0;
+    UINT32 text = 0;
+    UINT32 text_secondary = 0;
+    UINT32 text_muted = 0;
+    UINT32 accent = 0;
+    UINT32 accent_hover = 0;
+    UINT32 accent_pressed = 0;
+    UINT32 accent_soft = 0;
+    UINT32 on_accent = 0xFFFFFFFFu;
+    UINT32 focus_ring = 0;
+    UINT32 danger = 0;
+    UINT32 danger_hover = 0;
+    UINT32 danger_pressed = 0;
+    UINT32 danger_text = 0;
+    UINT32 success = 0;
+    UINT32 warning = 0;
+    UINT32 warning_soft = 0;
+    UINT32 info = 0;
+    UINT32 disabled_bg = 0;
+    UINT32 disabled_border = 0;
+    UINT32 disabled_text = 0;
+    std::array<UINT32, 8> series{};
+};
+
+const Palette& dark_palette() {
+    static const Palette p{
+        0x0E1319u,  // bg
+        0x121922u,  // header
+        0x161E27u,  // surface
+        0x0D131Au,  // surface_alt
+        0x25313Fu,  // border
+        0x22303Eu,  // grid
+        0x1C2733u,  // divider
+        0xE8EEF5u,  // text
+        0x9BA9B8u,  // text_secondary
+        0x6F7D8Cu,  // text_muted
+        0x2F7BEAu,  // accent
+        0x4A92F5u,  // accent_hover
+        0x1E5FC4u,  // accent_pressed
+        0x1A2E4Au,  // accent_soft
+        0xFFFFFFFFu,  // on_accent
+        0x7DB5FFu,  // focus_ring
+        0xCF3B3Bu,  // danger
+        0xF06666u,  // danger_hover
+        0x9E2B2Bu,  // danger_pressed
+        0xFF8A80u,  // danger_text
+        0x3FB950u,  // success
+        0xD29922u,  // warning
+        0x3A2C12u,  // warning_soft
+        0x58A6FFu,  // info
+        0x1A232Du,  // disabled_bg
+        0x2A3644u,  // disabled_border
+        0x66737Fu,  // disabled_text
+        std::array<UINT32, 8>{
+            0x58A6FFu, 0x3FB950u, 0xD29922u, 0xBC8CFFu,
+            0xF778BAu, 0x39C5CFu, 0xFF7B72u, 0xA5D6FFu,
+        }};
+    return p;
+}
+
+const Palette& light_palette() {
+    static const Palette p{
+        0xF2F4F7u,  // bg
+        0xFFFFFFu,  // header
+        0xFFFFFFu,  // surface
+        0xF6F8FAu,  // surface_alt
+        0xD6DDE5u,  // border
+        0xE4E9EFu,  // grid
+        0xE8ECF1u,  // divider
+        0x1B2532u,  // text
+        0x526173u,  // text_secondary
+        0x778594u,  // text_muted
+        0x2563EBu,  // accent
+        0x1D4ED8u,  // accent_hover
+        0x1E40AFu,  // accent_pressed
+        0xE4EDFFu,  // accent_soft
+        0xFFFFFFFFu,  // on_accent
+        0x1D4ED8u,  // focus_ring
+        0xCF222Eu,  // danger
+        0xB91C1Cu,  // danger_hover
+        0x991B1Bu,  // danger_pressed
+        0xB42318u,  // danger_text
+        0x1A7F37u,  // success
+        0x9A6700u,  // warning
+        0xFFF4D6u,  // warning_soft
+        0x0969DAu,  // info
+        0xEEF1F5u,  // disabled_bg
+        0xD9DFE6u,  // disabled_border
+        0x98A2AEu,  // disabled_text
+        std::array<UINT32, 8>{
+            0x2563EBu, 0x1A7F37u, 0xB45309u, 0x8250DFu,
+            0xBF3989u, 0x0E7490u, 0xCF222Eu, 0x57606Au,
+        }};
+    return p;
+}
+
+const Palette* g_active_palette = &dark_palette();
+const Palette& pal() noexcept { return *g_active_palette; }
+float g_hover_blend = 1.0f;
+
+#define kBg (pal().bg)
+#define kCardBg (pal().surface)
+#define kCardBgDark (pal().surface_alt)
+#define kBorder (pal().border)
+#define kGrid (pal().grid)
+#define kText (pal().text)
+#define kTextSecondary (pal().text_secondary)
+#define kTextMuted (pal().text_muted)
+#define kBlue (pal().accent)
+#define kBlueHover (pal().accent_hover)
+#define kBluePressed (pal().accent_pressed)
+#define kRed (pal().danger)
+#define kRedHover (pal().danger_hover)
+#define kRedPressed (pal().danger_pressed)
+#define kGreen (pal().success)
+#define kOrange (pal().warning)
+#define kDisabledBg (pal().disabled_bg)
+#define kDisabledBorder (pal().disabled_border)
+#define kDisabledText (pal().disabled_text)
+#define kSeriesPalette (pal().series)
+
+struct Layout {
+    D2D1_RECT_F title{};
+    D2D1_RECT_F subtitle{};
+    D2D1_RECT_F state_pill{};
+    D2D1_RECT_F start_button{};
+    D2D1_RECT_F stop_button{};
+    D2D1_RECT_F kpi_status{};
+    D2D1_RECT_F kpi_targets{};
+    D2D1_RECT_F kpi_cycles{};
+    D2D1_RECT_F banner{};
+    D2D1_RECT_F table_card{};
+    D2D1_RECT_F chart_card{};
+    D2D1_RECT_F chart_plot{};
+    D2D1_RECT_F alerts_card{};
+    D2D1_RECT_F diagnostics_card{};
+    D2D1_RECT_F nav_live{};
+    D2D1_RECT_F nav_history{};
+    D2D1_RECT_F nav_quality{};
+    D2D1_RECT_F nav_targets{};
+    D2D1_RECT_F nav_settings{};
+    float table_first_row_y = 0.0f;
+    std::size_t table_visible_rows = 0;
+    bool table_overflow = false;
+    float table_overflow_y = 0.0f;
+    std::size_t chart_legend_rows = 0;
+    std::size_t chart_legend_columns = 1;
+};
+
+struct HistoryPageLayout {
+    D2D1_RECT_F toolbar{};
+    D2D1_RECT_F sessions{};
+    D2D1_RECT_F latency{};
+    D2D1_RECT_F loss{};
+    D2D1_RECT_F latency_plot{};
+    D2D1_RECT_F loss_plot{};
+    D2D1_RECT_F prev_button{};
+    D2D1_RECT_F next_button{};
+    std::array<D2D1_RECT_F, 4> range_buttons{};
+};
+
+struct QualityPageLayout {
+    D2D1_RECT_F toolbar{};
+    D2D1_RECT_F comparison{};
+    D2D1_RECT_F hourly{};
+    D2D1_RECT_F info{};
+    std::array<D2D1_RECT_F, 3> range_buttons{};
+};
+
+struct TargetsPageLayout {
+    D2D1_RECT_F toolbar{};
+    D2D1_RECT_F new_button{};
+    D2D1_RECT_F list{};
+    D2D1_RECT_F form{};
+    D2D1_RECT_F prev_button{};
+    D2D1_RECT_F next_button{};
+    D2D1_RECT_F name_field{};
+    D2D1_RECT_F address_field{};
+    D2D1_RECT_F enabled_box{};
+    D2D1_RECT_F save_button{};
+    D2D1_RECT_F delete_button{};
+};
+
+struct SettingsPageLayout {
+    D2D1_RECT_F toolbar{};
+    D2D1_RECT_F card{};
+    D2D1_RECT_F interval_field{};
+    D2D1_RECT_F timeout_field{};
+    D2D1_RECT_F sound_box{};
+    D2D1_RECT_F visual_box{};
+    D2D1_RECT_F theme_dark_button{};
+    D2D1_RECT_F theme_light_button{};
+    D2D1_RECT_F defaults_button{};
+    D2D1_RECT_F save_button{};
+};
+
+TargetsPageLayout compute_targets_layout(float width, float height) noexcept {
+    TargetsPageLayout page;
+    const float left = kMargin;
+    const float right = std::max(left + 320.0f, width - kMargin);
+    const float top = kStatusTop;
+    const float bottom = std::max(top + 240.0f, height - kMargin);
+    page.toolbar = D2D1::RectF(left, top, right, top + kManageToolbarHeight);
+    page.new_button = D2D1::RectF(page.toolbar.right - 16.0f - 136.0f, page.toolbar.top + 12.0f,
+                                  page.toolbar.right - 16.0f, page.toolbar.top + 44.0f);
+    const float body_top = page.toolbar.bottom + kGap;
+    const float list_width = std::clamp(width * 0.42f, 340.0f, 520.0f);
+    page.list = D2D1::RectF(left, body_top, left + list_width, bottom);
+    page.form = D2D1::RectF(page.list.right + kGap, body_top, right, bottom);
+    page.prev_button = D2D1::RectF(page.list.left + 16.0f, page.list.bottom - 40.0f,
+                                   page.list.left + 92.0f, page.list.bottom - 12.0f);
+    page.next_button = D2D1::RectF(page.list.right - 92.0f, page.list.bottom - 40.0f,
+                                   page.list.right - 16.0f, page.list.bottom - 12.0f);
+    const float field_left = page.form.left + 24.0f;
+    const float field_right = page.form.right - 24.0f;
+    page.name_field = D2D1::RectF(field_left, page.form.top + 72.0f, field_right, page.form.top + 108.0f);
+    page.address_field = D2D1::RectF(field_left, page.form.top + 144.0f, field_right,
+                                     page.form.top + 180.0f);
+    page.enabled_box = D2D1::RectF(field_left, page.form.top + 202.0f, field_left + 190.0f,
+                                   page.form.top + 228.0f);
+    page.delete_button = D2D1::RectF(field_left, page.form.bottom - 52.0f, field_left + 110.0f,
+                                     page.form.bottom - 16.0f);
+    page.save_button = D2D1::RectF(field_left + 122.0f, page.form.bottom - 52.0f,
+                                   field_left + 122.0f + 160.0f, page.form.bottom - 16.0f);
+    return page;
+}
+
+SettingsPageLayout compute_settings_layout(float width, float height) noexcept {
+    SettingsPageLayout page;
+    const float left = kMargin;
+    const float right = std::max(left + 320.0f, width - kMargin);
+    const float top = kStatusTop;
+    const float bottom = std::max(top + 240.0f, height - kMargin);
+    page.toolbar = D2D1::RectF(left, top, right, top + kManageToolbarHeight);
+    const float body_top = page.toolbar.bottom + kGap;
+    const float card_width = std::min(right - left, 760.0f);
+    page.card = D2D1::RectF(left, body_top, left + card_width, bottom);
+    const float field_left = page.card.left + 28.0f;
+    const float field_right = page.card.left + 328.0f;
+    page.interval_field = D2D1::RectF(field_left, page.card.top + 70.0f, field_right,
+                                      page.card.top + 106.0f);
+    page.timeout_field = D2D1::RectF(field_left, page.card.top + 146.0f, field_right,
+                                     page.card.top + 182.0f);
+    page.sound_box = D2D1::RectF(field_left, page.card.top + 210.0f, field_left + 220.0f,
+                                 page.card.top + 238.0f);
+    page.visual_box = D2D1::RectF(field_left, page.card.top + 246.0f, field_left + 220.0f,
+                                  page.card.top + 274.0f);
+    page.theme_dark_button = D2D1::RectF(field_left + 76.0f, page.card.top + 286.0f,
+                                         field_left + 76.0f + 118.0f, page.card.top + 314.0f);
+    page.theme_light_button = D2D1::RectF(page.theme_dark_button.right + 8.0f, page.card.top + 286.0f,
+                                          page.theme_dark_button.right + 8.0f + 118.0f,
+                                          page.card.top + 314.0f);
+    page.defaults_button = D2D1::RectF(field_left, page.card.bottom - 54.0f, field_left + 170.0f,
+                                       page.card.bottom - 18.0f);
+    page.save_button = D2D1::RectF(field_left + 182.0f, page.card.bottom - 54.0f,
+                                   field_left + 182.0f + 150.0f, page.card.bottom - 18.0f);
+    return page;
+}
+
+D2D1_RECT_F target_row_rect(const TargetsPageLayout& page, std::size_t visible_row) noexcept {
+    const float y = page.list.top + 48.0f + static_cast<float>(visible_row) * kTargetRowHeight;
+    return D2D1::RectF(page.list.left + 12.0f, y, page.list.right - 12.0f, y + kTargetRowHeight - 4.0f);
+}
+
+HistoryPageLayout compute_history_layout(float width, float height) noexcept {
+    HistoryPageLayout page;
+    const float left = kMargin;
+    const float right = std::max(left + 320.0f, width - kMargin);
+    const float top = kStatusTop;
+    const float bottom = std::max(top + 220.0f, height - kMargin);
+    page.toolbar = D2D1::RectF(left, top, right, top + kHistoryToolbarHeight);
+    const float range_width = 4.0f * kRangeButtonWidth + 3.0f * kRangeButtonGap;
+    const float range_left = right - 16.0f - range_width;
+    for (std::size_t i = 0; i < page.range_buttons.size(); ++i) {
+        const float x = range_left + static_cast<float>(i) * (kRangeButtonWidth + kRangeButtonGap);
+        page.range_buttons[i] = D2D1::RectF(x, top + 14.0f, x + kRangeButtonWidth, top + 42.0f);
+    }
+    const float body_top = page.toolbar.bottom + kGap;
+    const float session_width = std::clamp(width * 0.29f, 300.0f, 380.0f);
+    page.sessions = D2D1::RectF(left, body_top, left + session_width, bottom);
+    page.prev_button = D2D1::RectF(page.sessions.left + 16.0f, page.sessions.bottom - 36.0f,
+                                   page.sessions.left + 96.0f, page.sessions.bottom - 10.0f);
+    page.next_button = D2D1::RectF(page.sessions.right - 96.0f, page.sessions.bottom - 36.0f,
+                                   page.sessions.right - 16.0f, page.sessions.bottom - 10.0f);
+    const float chart_left = page.sessions.right + kGap;
+    const float chart_height = bottom - body_top;
+    const float latency_height = (chart_height - kGap) * 0.52f;
+    page.latency = D2D1::RectF(chart_left, body_top, right, body_top + latency_height);
+    page.loss = D2D1::RectF(chart_left, page.latency.bottom + kGap, right, bottom);
+    page.latency_plot = D2D1::RectF(page.latency.left + 52.0f, page.latency.top + 58.0f,
+                                    page.latency.right - 16.0f, page.latency.bottom - 24.0f);
+    page.loss_plot = D2D1::RectF(page.loss.left + 48.0f, page.loss.top + 58.0f,
+                                 page.loss.right - 16.0f, page.loss.bottom - 24.0f);
+    return page;
+}
+
+QualityPageLayout compute_quality_layout(float width, float height) noexcept {
+    QualityPageLayout page;
+    const float left = kMargin;
+    const float right = std::max(left + 320.0f, width - kMargin);
+    const float top = kStatusTop;
+    const float bottom = std::max(top + 220.0f, height - kMargin);
+    page.toolbar = D2D1::RectF(left, top, right, top + kQualityToolbarHeight);
+    const float range_width = 3.0f * kRangeButtonWidth + 2.0f * kRangeButtonGap;
+    const float range_left = right - 16.0f - range_width;
+    for (std::size_t i = 0; i < page.range_buttons.size(); ++i) {
+        const float x = range_left + static_cast<float>(i) * (kRangeButtonWidth + kRangeButtonGap);
+        page.range_buttons[i] = D2D1::RectF(x, top + 14.0f, x + kRangeButtonWidth, top + 42.0f);
+    }
+    const float body_top = page.toolbar.bottom + kGap;
+    const float compare_width = std::clamp(width * 0.38f, 360.0f, 520.0f);
+    const float info_top = bottom - kQualityInfoHeight;
+    const float middle_bottom = info_top - kGap;
+    page.comparison = D2D1::RectF(left, body_top, left + compare_width, middle_bottom);
+    page.hourly = D2D1::RectF(page.comparison.right + kGap, body_top, right, middle_bottom);
+    page.info = D2D1::RectF(left, info_top, right, bottom);
+    return page;
+}
+
+template <class T>
+void safe_release(T*& resource) noexcept {
+    if (resource) {
+        resource->Release();
+        resource = nullptr;
+    }
+}
+
+struct BrushGuard {
+    ID2D1SolidColorBrush* brush = nullptr;
+    ~BrushGuard() { safe_release(brush); }
+};
+
+D2D1_COLOR_F color(UINT32 rgb, float alpha = 1.0f) noexcept {
+    return D2D1::ColorF(rgb, alpha);
+}
+
+float clamp01(float value) noexcept { return std::clamp(value, 0.0f, 1.0f); }
+
+UINT32 lerp_color(UINT32 from, UINT32 to, float t) noexcept {
+    t = clamp01(t);
+    const auto channel = [t](UINT32 a, UINT32 b) {
+        const float value = static_cast<float>((a >> 16) & 0xFFu) * (1.0f - t) +
+                            static_cast<float>((b >> 16) & 0xFFu) * t;
+        return static_cast<UINT32>(value + 0.5f) & 0xFFu;
+    };
+    const auto channel_g = [t](UINT32 a, UINT32 b) {
+        const float value = static_cast<float>((a >> 8) & 0xFFu) * (1.0f - t) +
+                            static_cast<float>((b >> 8) & 0xFFu) * t;
+        return static_cast<UINT32>(value + 0.5f) & 0xFFu;
+    };
+    const auto channel_b = [t](UINT32 a, UINT32 b) {
+        const float value = static_cast<float>(a & 0xFFu) * (1.0f - t) +
+                            static_cast<float>(b & 0xFFu) * t;
+        return static_cast<UINT32>(value + 0.5f) & 0xFFu;
+    };
+    return (channel(from, to) << 16) | (channel_g(from, to) << 8) | channel_b(from, to);
+}
+
+bool is_light_fill(UINT32 rgb) noexcept {
+    const float r = static_cast<float>((rgb >> 16) & 0xFFu);
+    const float g = static_cast<float>((rgb >> 8) & 0xFFu);
+    const float b = static_cast<float>(rgb & 0xFFu);
+    return (0.2126f * r + 0.7152f * g + 0.0722f * b) > 150.0f;
+}
+
+std::wstring widen(std::string_view text) {
+    if (text.empty()) return {};
+    int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(),
+                                     static_cast<int>(text.size()), nullptr, 0);
+    UINT code_page = CP_UTF8;
+    DWORD flags = MB_ERR_INVALID_CHARS;
+    if (length <= 0) {
+        code_page = CP_ACP;
+        flags = 0;
+        length = MultiByteToWideChar(code_page, flags, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    }
+    if (length <= 0) return {};
+    std::wstring result(static_cast<std::size_t>(length), L'\0');
+    MultiByteToWideChar(code_page, flags, text.data(), static_cast<int>(text.size()), result.data(), length);
+    return result;
+}
+
+std::wstring format_number(double value, int precision) {
+    std::wostringstream out;
+    out.imbue(std::locale::classic());
+    out << std::fixed << std::setprecision(precision) << value;
+    return out.str();
+}
+
+std::wstring format_latency(const std::optional<ProbeLatency>& latency) {
+    if (!latency) return L"-";
+    return format_number(std::chrono::duration<double, std::milli>(*latency).count(), 1);
+}
+
+std::wstring format_latency_triplet(const TargetMonitoringStatistics& statistics) {
+    if (!statistics.min_latency || !statistics.average_latency || !statistics.max_latency) return L"-";
+    return format_latency(statistics.min_latency) + L" / " + format_latency(statistics.average_latency) +
+           L" / " + format_latency(statistics.max_latency);
+}
+
+std::wstring format_jitter_pair(const TargetMonitoringStatistics& statistics) {
+    if (!statistics.average_jitter || !statistics.max_jitter) return L"-";
+    return format_latency(statistics.average_jitter) + L" / " + format_latency(statistics.max_jitter);
+}
+
+std::wstring target_label(const Target& target) {
+    if (target.display_name == target.ipv4 || target.display_name.empty()) return widen(target.ipv4);
+    return widen(target.display_name) + L" (" + widen(target.ipv4) + L")";
+}
+
+bool can_start(const DashboardModel& model, const DashboardUiState& ui) noexcept {
+    return ui.host_ready && !ui.host_running && !ui.command_pending && !ui.closing && !ui.host_error &&
+           model.run_state() != MonitoringRunState::Running;
+}
+
+bool can_stop(const DashboardModel& model, const DashboardUiState& ui) noexcept {
+    return ui.host_ready && (ui.host_running || model.run_state() == MonitoringRunState::Running) &&
+           !ui.command_pending && !ui.closing && !ui.host_error;
+}
+
+enum class LiveState { Starting, Error, Running, Stopped };
+
+LiveState live_state(const DashboardModel& model, const DashboardUiState& ui) noexcept {
+    if (ui.host_error) return LiveState::Error;
+    if (!ui.host_ready) return LiveState::Starting;
+    if (model.run_state() == MonitoringRunState::Running) return LiveState::Running;
+    return LiveState::Stopped;
+}
+
+const wchar_t* live_state_text(LiveState state) noexcept {
+    switch (state) {
+    case LiveState::Starting: return L"STARTING";
+    case LiveState::Error: return L"ERROR";
+    case LiveState::Running: return L"RUNNING";
+    case LiveState::Stopped: return L"STOPPED";
+    }
+    return L"STOPPED";
+}
+
+const wchar_t* live_state_short_text(LiveState state) noexcept {
+    switch (state) {
+    case LiveState::Starting: return L"Starting";
+    case LiveState::Error: return L"Error";
+    case LiveState::Running: return L"Running";
+    case LiveState::Stopped: return L"Stopped";
+    }
+    return L"Stopped";
+}
+
+UINT32 live_state_color(LiveState state) noexcept {
+    switch (state) {
+    case LiveState::Starting: return pal().text_secondary;
+    case LiveState::Error: return pal().danger_text;
+    case LiveState::Running: return pal().success;
+    case LiveState::Stopped: return pal().text_secondary;
+    }
+    return pal().text_secondary;
+}
+
+Layout compute_layout(float width, float height, const DashboardModel& model) noexcept {
+    Layout layout;
+    const float left = kMargin;
+    const float full_right = std::max(left + 320.0f, width - kMargin);
+    const float button_top = 17.0f;
+
+    layout.stop_button = D2D1::RectF(full_right - kButtonWidth, button_top, full_right,
+                                     button_top + kButtonHeight);
+    layout.start_button = D2D1::RectF(layout.stop_button.left - kButtonGap - kButtonWidth, button_top,
+                                      layout.stop_button.left - kButtonGap, button_top + kButtonHeight);
+    const float nav_width = 5.0f * kNavButtonWidth + 4.0f * kNavButtonGap;
+    const float nav_right = layout.start_button.left - kNavGap;
+    const float nav_left = nav_right - nav_width;
+    layout.nav_live = D2D1::RectF(nav_left, kNavTop, nav_left + kNavButtonWidth,
+                                  kNavTop + kNavButtonHeight);
+    layout.nav_history = D2D1::RectF(layout.nav_live.right + kNavButtonGap, kNavTop,
+                                     layout.nav_live.right + kNavButtonGap + kNavButtonWidth,
+                                     kNavTop + kNavButtonHeight);
+    layout.nav_quality = D2D1::RectF(layout.nav_history.right + kNavButtonGap, kNavTop,
+                                     layout.nav_history.right + kNavButtonGap + kNavButtonWidth,
+                                     kNavTop + kNavButtonHeight);
+    layout.nav_targets = D2D1::RectF(layout.nav_quality.right + kNavButtonGap, kNavTop,
+                                     layout.nav_quality.right + kNavButtonGap + kNavButtonWidth,
+                                     kNavTop + kNavButtonHeight);
+    layout.nav_settings = D2D1::RectF(layout.nav_targets.right + kNavButtonGap, kNavTop,
+                                      layout.nav_targets.right + kNavButtonGap + kNavButtonWidth,
+                                      kNavTop + kNavButtonHeight);
+    const float header_right = std::max(left, nav_left - 12.0f);
+    layout.title = D2D1::RectF(left + 14.0f, 7.0f, header_right, 35.0f);
+    layout.state_pill = D2D1::RectF(std::max(left + 14.0f, header_right - 118.0f), 34.0f,
+                                    header_right, 56.0f);
+    layout.subtitle = D2D1::RectF(left + 14.0f, 36.0f, std::max(left + 120.0f, layout.state_pill.left - 10.0f),
+                                  56.0f);
+
+    const float sidebar_width = std::clamp(width * 0.29f, kSidebarMinWidth, kSidebarMaxWidth);
+    const float content_right = std::max(left + 280.0f, full_right - sidebar_width - kSidebarGap);
+    const float sidebar_left = content_right + kSidebarGap;
+
+    const float kpi_total = content_right - left;
+    const float usable = std::max(120.0f, kpi_total - 2.0f * kKpiGap);
+    const float status_w = std::floor(usable * 0.36f);
+    const float targets_w = std::floor(usable * 0.26f);
+    const float cycles_w = usable - status_w - targets_w;
+    layout.kpi_status = D2D1::RectF(left, kStatusTop, left + status_w, kStatusTop + kKpiHeight);
+    layout.kpi_targets = D2D1::RectF(layout.kpi_status.right + kKpiGap, kStatusTop,
+                                     layout.kpi_status.right + kKpiGap + targets_w,
+                                     kStatusTop + kKpiHeight);
+    layout.kpi_cycles = D2D1::RectF(layout.kpi_targets.right + kKpiGap, kStatusTop,
+                                    layout.kpi_targets.right + kKpiGap + cycles_w,
+                                    kStatusTop + kKpiHeight);
+    layout.banner = D2D1::RectF(left, layout.kpi_status.bottom + kBannerGap, content_right,
+                                layout.kpi_status.bottom + kBannerGap + kBannerHeight);
+
+    const float right = content_right;
+    const float content_top = layout.banner.bottom + kContentGap;
+    const float bottom = std::max(content_top + 100.0f, height - kMargin);
+    const float available = bottom - content_top;
+    const std::size_t total_targets =
+        model.has_snapshot() ? model.snapshot().targets.size() : static_cast<std::size_t>(0);
+
+    float table_height = 82.0f;
+    if (total_targets > 0) {
+        const float desired =
+            kTableTitleHeight + static_cast<float>(total_targets) * kRowHeight + 8.0f;
+        const float max_by_space = std::max(90.0f, available - kGap - kChartMinHeight);
+        table_height = std::clamp(desired, 90.0f, max_by_space);
+        const float tight_max = std::max(90.0f, available - kGap - 110.0f);
+        table_height = std::min(table_height, tight_max);
+    }
+    layout.table_card = D2D1::RectF(left, content_top, right, content_top + table_height);
+    layout.table_first_row_y = layout.table_card.top + kTableTitleHeight;
+
+    const float rows_space = table_height - kTableTitleHeight - 8.0f;
+    std::size_t fit_rows = rows_space >= kRowHeight
+                               ? static_cast<std::size_t>(rows_space / kRowHeight)
+                               : static_cast<std::size_t>(1);
+    fit_rows = std::max<std::size_t>(1, fit_rows);
+    if (total_targets > fit_rows && fit_rows > 1) {
+        layout.table_visible_rows = fit_rows - 1;
+        layout.table_overflow = true;
+        layout.table_overflow_y = layout.table_first_row_y +
+                                  static_cast<float>(layout.table_visible_rows) * kRowHeight + 1.0f;
+    } else {
+        layout.table_visible_rows = std::min(total_targets, fit_rows);
+        if (total_targets == 0) layout.table_visible_rows = 0;
+    }
+
+    const float chart_top = layout.table_card.bottom + kGap;
+    layout.chart_card = D2D1::RectF(left, chart_top, right, bottom);
+    const std::size_t history_count = model.ping_histories().size();
+    const float legend_width = std::max(60.0f, right - left - 32.0f);
+    const std::size_t legend_columns =
+        std::max<std::size_t>(1, static_cast<std::size_t>(legend_width / 150.0f));
+    const std::size_t legend_capacity = legend_columns * 2;
+    const std::size_t legend_visible = std::min(history_count, legend_capacity);
+    const std::size_t legend_rows =
+        legend_visible == 0 ? 0 : (legend_visible + legend_columns - 1) / legend_columns;
+    layout.chart_legend_columns = legend_columns;
+    layout.chart_legend_rows = legend_rows;
+    float plot_top = chart_top + 34.0f + static_cast<float>(legend_rows) * 18.0f + 8.0f;
+    plot_top = std::min(plot_top, std::max(chart_top + 44.0f, bottom - 58.0f));
+    layout.chart_plot = D2D1::RectF(left + 58.0f, plot_top, right - 18.0f, bottom - 28.0f);
+
+    const float sidebar_available = std::max(120.0f, bottom - kStatusTop);
+    const float alerts_height = std::clamp((sidebar_available - kGap) * 0.44f, 150.0f, 320.0f);
+    const float alerts_bottom = std::min(bottom - 90.0f, kStatusTop + alerts_height);
+    layout.alerts_card = D2D1::RectF(sidebar_left, kStatusTop, full_right, alerts_bottom);
+    layout.diagnostics_card = D2D1::RectF(sidebar_left, alerts_bottom + kGap, full_right, bottom);
+    return layout;
+}
+
+HRESULT create_text_format(
+    IDWriteFactory* factory, float size, DWRITE_FONT_WEIGHT weight,
+    DWRITE_TEXT_ALIGNMENT alignment, DWRITE_PARAGRAPH_ALIGNMENT paragraph,
+    IDWriteTextFormat** out, DWRITE_WORD_WRAPPING wrapping = DWRITE_WORD_WRAPPING_NO_WRAP) noexcept {
+    HRESULT hr = factory->CreateTextFormat(kFontFamily, nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
+                                           DWRITE_FONT_STRETCH_NORMAL, size, L"en-us", out);
+    if (FAILED(hr)) return hr;
+    hr = (*out)->SetTextAlignment(alignment);
+    if (SUCCEEDED(hr)) hr = (*out)->SetParagraphAlignment(paragraph);
+    if (SUCCEEDED(hr)) hr = (*out)->SetWordWrapping(wrapping);
+    return hr;
+}
+
+void draw_text(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, IDWriteTextFormat* format,
+               const std::wstring& text, const D2D1_RECT_F& rect, UINT32 rgb, float alpha = 1.0f) {
+    if (text.empty()) return;
+    brush->SetColor(color(rgb, alpha));
+    target->DrawText(text.c_str(), static_cast<UINT32>(text.size()), format, rect, brush,
+                     D2D1_DRAW_TEXT_OPTIONS_CLIP);
+}
+
+void draw_card(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, const D2D1_RECT_F& rect,
+               UINT32 fill = kCardBg, UINT32 border = kBorder, float radius = 10.0f) {
+    brush->SetColor(color(fill));
+    target->FillRoundedRectangle(D2D1::RoundedRect(rect, radius, radius), brush);
+    brush->SetColor(color(border));
+    target->DrawRoundedRectangle(D2D1::RoundedRect(rect, radius, radius), brush, 1.0f);
+}
+
+void draw_focus_ring(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, const D2D1_RECT_F& rect) {
+    const D2D1_RECT_F ring = D2D1::RectF(rect.left - 2.5f, rect.top - 2.5f, rect.right + 2.5f,
+                                         rect.bottom + 2.5f);
+    brush->SetColor(color(pal().focus_ring));
+    target->DrawRoundedRectangle(D2D1::RoundedRect(ring, 9.0f, 9.0f), brush, 2.0f);
+}
+
+void draw_button(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, IDWriteTextFormat* format,
+                 const D2D1_RECT_F& rect, const wchar_t* label, bool enabled, bool hot, bool pressed,
+                 UINT32 base_color, UINT32 hover_color, UINT32 pressed_color) {
+    UINT32 fill = kDisabledBg;
+    UINT32 border = kDisabledBorder;
+    UINT32 text = kDisabledText;
+    if (enabled) {
+        fill = pressed ? pressed_color
+                       : (hot ? lerp_color(base_color, hover_color, g_hover_blend) : base_color);
+        border = fill;
+        text = is_light_fill(fill) ? pal().text : pal().on_accent;
+    }
+    if (enabled && hot && !pressed) {
+        // Subtle neutral border lift for hovered controls, works in both themes.
+        border = is_light_fill(fill) ? lerp_color(fill, pal().text, 0.18f)
+                                     : lerp_color(fill, pal().on_accent, 0.20f);
+    }
+    brush->SetColor(color(fill));
+    target->FillRoundedRectangle(D2D1::RoundedRect(rect, 7.0f, 7.0f), brush);
+    brush->SetColor(color(border));
+    target->DrawRoundedRectangle(D2D1::RoundedRect(rect, 7.0f, 7.0f), brush, 1.0f);
+    draw_text(target, brush, format, label, rect, text);
+}
+
+void draw_nav_item(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, IDWriteTextFormat* format,
+                   const D2D1_RECT_F& rect, const wchar_t* label, bool active, bool hot, bool pressed) {
+    UINT32 fill = pal().header;
+    UINT32 text = pal().text_secondary;
+    if (active) {
+        fill = pal().accent_soft;
+        text = pal().info;
+    } else if (pressed) {
+        fill = pal().accent_soft;
+        text = pal().text;
+    } else if (hot) {
+        fill = lerp_color(pal().header, pal().border, 0.55f * g_hover_blend);
+        text = lerp_color(pal().text_secondary, pal().text, g_hover_blend);
+    }
+    brush->SetColor(color(fill));
+    target->FillRoundedRectangle(D2D1::RoundedRect(rect, 7.0f, 7.0f), brush);
+    if (active) {
+        const float bar_width = 18.0f;
+        const float mid = (rect.left + rect.right) * 0.5f;
+        const D2D1_RECT_F bar = D2D1::RectF(mid - bar_width * 0.5f, rect.bottom - 2.0f,
+                                            mid + bar_width * 0.5f, rect.bottom + 1.0f);
+        brush->SetColor(color(pal().accent));
+        target->FillRoundedRectangle(D2D1::RoundedRect(bar, 1.5f, 1.5f), brush);
+    }
+    draw_text(target, brush, format, label, rect, text);
+}
+
+void draw_pill(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, IDWriteTextFormat* format,
+               const D2D1_RECT_F& rect, const std::wstring& label, UINT32 accent_color) {
+    brush->SetColor(color(accent_color, 0.14f));
+    target->FillRoundedRectangle(D2D1::RoundedRect(rect, rect.bottom - rect.top, rect.bottom - rect.top),
+                                 brush);
+    brush->SetColor(color(accent_color, 0.45f));
+    target->DrawRoundedRectangle(D2D1::RoundedRect(rect, rect.bottom - rect.top, rect.bottom - rect.top),
+                                 brush, 1.0f);
+    const float radius = 7.0f;
+    const D2D1_RECT_F dot = D2D1::RectF(rect.left + 10.0f, (rect.top + rect.bottom) * 0.5f - radius * 0.5f,
+                                        rect.left + 10.0f + radius, (rect.top + rect.bottom) * 0.5f + radius * 0.5f);
+    brush->SetColor(color(accent_color));
+    target->FillEllipse(D2D1::Ellipse(D2D1::Point2F((dot.left + dot.right) * 0.5f, (dot.top + dot.bottom) * 0.5f),
+                                      radius * 0.5f, radius * 0.5f),
+                        brush);
+    draw_text(target, brush, format, label,
+              D2D1::RectF(rect.left + 20.0f, rect.top, rect.right - 4.0f, rect.bottom), accent_color);
+}
+
+struct ChartAxis {
+    double maximum = 10.0;
+    int decimals = 0;
+};
+
+// Picks a round tick step so the four grid intervals always carry readable
+// labels (for example 0 / 0.5 / 1 / 1.5 / 2 instead of 0 / 2 / 5 / 8 / 10).
+ChartAxis chart_axis(double value) noexcept {
+    const double scaled = std::max(value, 0.0) / 4.0;
+    double step = 1.0;
+    if (scaled > 0.0) {
+        const double exponent = std::floor(std::log10(scaled));
+        const double base = std::pow(10.0, exponent);
+        const double fraction = scaled / base;
+        if (fraction <= 1.0) step = base;
+        else if (fraction <= 2.0) step = 2.0 * base;
+        else if (fraction <= 5.0) step = 5.0 * base;
+        else step = 10.0 * base;
+    }
+    ChartAxis axis;
+    axis.maximum = step * 4.0;
+    axis.decimals = step >= 1.0 ? 0 : static_cast<int>(std::ceil(-std::log10(step) - 1e-9));
+    return axis;
+}
+
+// Wrapped legend used by the live chart. Up to two rows are drawn; extra
+// targets are summarised as "+N more" so labels never overlap the plot.
+void draw_legend(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
+                 IDWriteTextFormat* small_format, const D2D1_RECT_F& card, float top_y,
+                 const std::vector<TargetPingHistory>& histories, std::size_t columns) {
+    if (histories.empty()) return;
+    const float left = card.left + 16.0f;
+    const float width = std::max(60.0f, card.right - card.left - 32.0f);
+    columns = std::max<std::size_t>(1, columns);
+    const float slot = width / static_cast<float>(columns);
+    const std::size_t capacity = columns * 2;
+    const std::size_t shown = histories.size() > capacity ? capacity - 1 : histories.size();
+    for (std::size_t i = 0; i < shown; ++i) {
+        const std::size_t row = i / columns;
+        const std::size_t col = i % columns;
+        const float x = left + static_cast<float>(col) * slot;
+        const float y = top_y + static_cast<float>(row) * 18.0f;
+        brush->SetColor(color(kSeriesPalette[i % std::size(kSeriesPalette)]));
+        target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + 4.0f, y + 9.0f), 3.5f, 3.5f), brush);
+        draw_text(target, brush, small_format, widen(histories[i].display_name),
+                  D2D1::RectF(x + 13.0f, y, x + slot - 8.0f, y + 18.0f), kTextSecondary);
+    }
+    if (histories.size() > shown) {
+        const std::size_t index = shown;
+        const std::size_t row = index / columns;
+        const std::size_t col = index % columns;
+        const float x = left + static_cast<float>(col) * slot;
+        const float y = top_y + static_cast<float>(row) * 18.0f;
+        draw_text(target, brush, small_format,
+                  L"+" + std::to_wstring(histories.size() - shown) + L" more",
+                  D2D1::RectF(x, y, x + slot - 8.0f, y + 18.0f), kTextMuted);
+    }
+}
+
+void draw_chart(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, IDWriteTextFormat* section_format,
+                IDWriteTextFormat* small_left, IDWriteTextFormat* small_right,
+                IDWriteTextFormat* center_format, const Layout& layout, const DashboardModel& model) {
+    const auto& card = layout.chart_card;
+    draw_card(target, brush, card);
+    draw_text(target, brush, section_format, L"LATENCY HISTORY",
+              D2D1::RectF(card.left + 16.0f, card.top + 11.0f, card.right - 280.0f, card.top + 28.0f),
+              kTextSecondary);
+    const std::wstring history_caption =
+        L"Last " + std::to_wstring(dashboard_max_ping_samples) + L" attempts per target \u00B7 ms";
+    draw_text(target, brush, small_right, history_caption,
+              D2D1::RectF(card.right - 290.0f, card.top + 11.0f, card.right - 16.0f, card.top + 28.0f),
+              kTextMuted);
+    draw_legend(target, brush, small_left, card, card.top + 34.0f, model.ping_histories(),
+                layout.chart_legend_columns);
+
+    const auto& plot = layout.chart_plot;
+    const float plot_width = std::max(1.0f, plot.right - plot.left);
+    const float plot_height = std::max(1.0f, plot.bottom - plot.top);
+
+    bool has_samples = false;
+    bool has_valid = false;
+    double max_latency = 0.0;
+    for (const auto& history : model.ping_histories()) {
+        for (const auto& sample : history.samples) {
+            has_samples = true;
+            if (sample.latency_ms) {
+                has_valid = true;
+                max_latency = std::max(max_latency, *sample.latency_ms);
+            }
+        }
+    }
+    const ChartAxis axis = chart_axis(max_latency * 1.1);
+    const double y_max = axis.maximum;
+
+    brush->SetColor(color(kCardBgDark));
+    target->FillRoundedRectangle(D2D1::RoundedRect(plot, 6.0f, 6.0f), brush);
+
+    brush->SetColor(color(kGrid, 0.65f));
+    for (int i = 0; i <= 4; ++i) {
+        const float ratio = static_cast<float>(i) / 4.0f;
+        const float y = plot.bottom - ratio * plot_height;
+        target->DrawLine(D2D1::Point2F(plot.left, y), D2D1::Point2F(plot.right, y), brush, 1.0f);
+    }
+    for (int i = 0; i <= 6; ++i) {
+        const float x = plot.left + plot_width * static_cast<float>(i) / 6.0f;
+        target->DrawLine(D2D1::Point2F(x, plot.top), D2D1::Point2F(x, plot.bottom), brush, 1.0f);
+    }
+    brush->SetColor(color(kBorder, 0.9f));
+    target->DrawRoundedRectangle(D2D1::RoundedRect(plot, 6.0f, 6.0f), brush, 1.0f);
+
+    if (has_valid) {
+        for (int i = 0; i <= 4; ++i) {
+            const float ratio = static_cast<float>(i) / 4.0f;
+            const float y = plot.bottom - ratio * plot_height;
+            const std::wstring label =
+                format_number(y_max * static_cast<double>(i) / 4.0, axis.decimals);
+            draw_text(target, brush, small_right, label,
+                      D2D1::RectF(card.left + 6.0f, y - 9.0f, plot.left - 10.0f, y + 9.0f), kTextMuted);
+        }
+    }
+
+    if (plot.bottom + 20.0f <= card.bottom) {
+        draw_text(target, brush, small_left, L"oldest",
+                  D2D1::RectF(plot.left, plot.bottom + 4.0f, plot.left + 80.0f, plot.bottom + 20.0f),
+                  kTextMuted);
+        draw_text(target, brush, small_right, L"latest",
+                  D2D1::RectF(plot.right - 80.0f, plot.bottom + 4.0f, plot.right, plot.bottom + 20.0f),
+                  kTextMuted);
+    }
+
+    for (std::size_t index = 0; index < model.ping_histories().size(); ++index) {
+        const auto& history = model.ping_histories()[index];
+        if (history.samples.empty()) continue;
+        const UINT32 series_color = kSeriesPalette[index % std::size(kSeriesPalette)];
+        const std::size_t count = history.samples.size();
+        const std::size_t visible_slots = std::clamp<std::size_t>(count, 10, dashboard_max_ping_samples);
+        const float denominator =
+            static_cast<float>(visible_slots > 1 ? visible_slots - 1 : static_cast<std::size_t>(1));
+        bool have_previous = false;
+        float previous_x = 0.0f;
+        float previous_y = 0.0f;
+        bool have_last_valid = false;
+        float last_valid_x = 0.0f;
+        float last_valid_y = 0.0f;
+
+        for (std::size_t i = 0; i < count; ++i) {
+            const std::size_t slot = visible_slots - count + i;
+            const float x = plot.left + plot_width * static_cast<float>(slot) / denominator;
+            const auto& sample = history.samples[i];
+            if (!sample.latency_ms) {
+                brush->SetColor(color(pal().danger_text, 0.85f));
+                const float y = std::max(plot.top + 2.0f, plot.bottom - 3.0f);
+                target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), 2.0f, 2.0f), brush);
+                have_previous = false;
+                have_last_valid = false;
+                continue;
+            }
+            const double clamped = std::clamp(*sample.latency_ms, 0.0, y_max);
+            const float y = plot.bottom - static_cast<float>(clamped / y_max) * plot_height;
+            if (have_previous) {
+                brush->SetColor(color(series_color));
+                target->DrawLine(D2D1::Point2F(previous_x, previous_y), D2D1::Point2F(x, y), brush, 2.0f);
+            }
+            previous_x = x;
+            previous_y = y;
+            have_previous = true;
+            last_valid_x = x;
+            last_valid_y = y;
+            have_last_valid = true;
+        }
+        if (have_last_valid) {
+            brush->SetColor(color(series_color));
+            target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(last_valid_x, last_valid_y), 3.5f, 3.5f), brush);
+        }
+    }
+
+    if (!has_valid) {
+        const wchar_t* message = has_samples ? L"No successful ping samples yet."
+                                             : L"Start monitoring to collect live ping history.";
+        draw_text(target, brush, center_format, message,
+                  D2D1::RectF(plot.left + 12.0f, plot.top + 12.0f, plot.right - 12.0f, plot.bottom - 12.0f),
+                  kTextSecondary);
+    }
+}
+
+void draw_kpi_strip(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
+                    IDWriteTextFormat* kpi_label, IDWriteTextFormat* kpi_value,
+                    IDWriteTextFormat* small_right, const Layout& layout,
+                    const DashboardModel& model, const DashboardUiState& ui) {
+    const LiveState state = live_state(model, ui);
+    const UINT32 state_color = live_state_color(state);
+    const float pulse = clamp01(ui.state_pulse);
+
+    // Status KPI: tinted border + dot pulse briefly when the state changes.
+    {
+        const auto& card = layout.kpi_status;
+        draw_card(target, brush, card,
+                  lerp_color(kCardBg, state_color, pulse * 0.10f),
+                  lerp_color(kBorder, state_color, pulse * 0.80f));
+        draw_text(target, brush, kpi_label, L"STATUS",
+                  D2D1::RectF(card.left + 18.0f, card.top + 11.0f, card.right - 16.0f, card.top + 27.0f),
+                  kTextMuted);
+        const float cy = card.top + 44.0f;
+        brush->SetColor(color(state_color));
+        target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(card.left + 24.0f, cy), 5.0f, 5.0f), brush);
+        if (state == LiveState::Running) {
+            brush->SetColor(color(state_color, 0.28f + 0.22f * pulse));
+            target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(card.left + 24.0f, cy), 9.0f, 9.0f), brush);
+            brush->SetColor(color(state_color));
+            target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(card.left + 24.0f, cy), 5.0f, 5.0f), brush);
+        }
+        draw_text(target, brush, kpi_value, live_state_text(state),
+                  D2D1::RectF(card.left + 38.0f, card.top + 30.0f, card.right - 12.0f, card.top + 62.0f),
+                  state_color);
+    }
+
+    // Active targets KPI.
+    {
+        const auto& card = layout.kpi_targets;
+        draw_card(target, brush, card);
+        draw_text(target, brush, kpi_label, L"ACTIVE TARGETS",
+                  D2D1::RectF(card.left + 18.0f, card.top + 11.0f, card.right - 16.0f, card.top + 27.0f),
+                  kTextMuted);
+        draw_text(target, brush, kpi_value, std::to_wstring(model.active_target_count()),
+                  D2D1::RectF(card.left + 18.0f, card.top + 30.0f, card.right - 16.0f, card.top + 62.0f),
+                  kText);
+        if (model.has_snapshot()) {
+            draw_text(target, brush, small_right,
+                      L"of " + std::to_wstring(model.snapshot().targets.size()) + L" configured",
+                      D2D1::RectF(card.left + 46.0f, card.top + 44.0f, card.right - 16.0f, card.top + 60.0f),
+                      kTextMuted);
+        }
+    }
+
+    // Completed cycles KPI with interval detail when a snapshot exists.
+    {
+        const auto& card = layout.kpi_cycles;
+        draw_card(target, brush, card);
+        draw_text(target, brush, kpi_label, L"CYCLES COMPLETED",
+                  D2D1::RectF(card.left + 18.0f, card.top + 11.0f, card.right - 16.0f, card.top + 27.0f),
+                  kTextMuted);
+        const std::uint64_t cycles = model.has_snapshot() ? model.snapshot().cycles_completed : 0;
+        draw_text(target, brush, kpi_value, std::to_wstring(cycles),
+                  D2D1::RectF(card.left + 18.0f, card.top + 30.0f, card.right - 16.0f, card.top + 62.0f),
+                  kText);
+        if (model.has_snapshot()) {
+            draw_text(target, brush, small_right,
+                      std::to_wstring(model.snapshot().interval.count()) + L" ms interval",
+                      D2D1::RectF(card.left + 46.0f, card.top + 44.0f, card.right - 16.0f, card.top + 60.0f),
+                      kTextMuted);
+        }
+    }
+}
+
+void draw_banner(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
+                 IDWriteTextFormat* small_left, const Layout& layout, const DashboardModel& model,
+                 const DashboardUiState& ui) {
+    const LiveState state = live_state(model, ui);
+    std::wstring banner;
+    UINT32 banner_color = kTextSecondary;
+    bool error = false;
+    if (ui.host_error) {
+        banner = widen(ui.host_message);
+        banner_color = pal().danger_text;
+        error = true;
+    } else if (ui.host_message_error) {
+        banner = widen(ui.host_message);
+        banner_color = pal().danger_text;
+        error = true;
+    } else if (state == LiveState::Starting) {
+        banner = L"Opening monitoring session...";
+    } else if (model.has_snapshot() && !model.snapshot().last_error.empty()) {
+        banner = L"Monitoring error: " + widen(model.snapshot().last_error);
+        banner_color = pal().danger_text;
+        error = true;
+    } else if (model.has_snapshot()) {
+        const auto& snapshot = model.snapshot();
+        const std::uint64_t failures = snapshot.delivery_failures + snapshot.alert_failures +
+                                       snapshot.diagnostic_failures + snapshot.notification_failures;
+        if (failures > 0) {
+            banner = L"Monitor failures \u2014 delivery " + std::to_wstring(snapshot.delivery_failures) +
+                     L", alert " + std::to_wstring(snapshot.alert_failures) + L", diagnostics " +
+                     std::to_wstring(snapshot.diagnostic_failures) + L", notifications " +
+                     std::to_wstring(snapshot.notification_failures);
+            banner_color = kOrange;
+        } else if (snapshot.state == MonitoringRunState::Running) {
+            banner = L"Cycle " + std::to_wstring(snapshot.cycles_completed) + L"  \u00B7  " +
+                     std::to_wstring(snapshot.interval.count()) + L" ms interval  \u00B7  monitoring active";
+        } else if (snapshot.cycles_completed > 0) {
+            banner = L"Stopped after " + std::to_wstring(snapshot.cycles_completed) + L" cycles";
+        } else {
+            banner = L"Ready \u2014 monitoring is not running";
+        }
+    } else {
+        banner = widen(ui.host_message.empty() ? "Waiting for initial snapshot..." : ui.host_message);
+    }
+
+    const auto& rect = layout.banner;
+    const UINT32 fill = error ? lerp_color(kCardBgDark, pal().danger, 0.14f) : kCardBgDark;
+    const UINT32 border = error ? lerp_color(kBorder, pal().danger, 0.45f) : kBorder;
+    brush->SetColor(color(fill));
+    target->FillRoundedRectangle(D2D1::RoundedRect(rect, 7.0f, 7.0f), brush);
+    brush->SetColor(color(border));
+    target->DrawRoundedRectangle(D2D1::RoundedRect(rect, 7.0f, 7.0f), brush, 1.0f);
+    draw_text(target, brush, small_left, banner,
+              D2D1::RectF(rect.left + 12.0f, rect.top + 3.0f, rect.right - 12.0f, rect.bottom + 1.0f),
+              banner_color);
+}
+
+void draw_targets(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
+                  IDWriteTextFormat* section_format, IDWriteTextFormat* small_left,
+                  IDWriteTextFormat* small_right, IDWriteTextFormat* small_bold_left,
+                  IDWriteTextFormat* small_bold_right, const Layout& layout, const DashboardModel& model) {
+    const auto& card = layout.table_card;
+    draw_card(target, brush, card);
+    draw_text(target, brush, section_format, L"TARGETS",
+              D2D1::RectF(card.left + 16.0f, card.top + 11.0f, card.right - 140.0f, card.top + 28.0f),
+              kTextSecondary);
+    if (model.has_snapshot()) {
+        const std::size_t count = model.snapshot().targets.size();
+        draw_text(target, brush, small_right,
+                  std::to_wstring(count) + (count == 1 ? L" target" : L" targets"),
+                  D2D1::RectF(card.right - 130.0f, card.top + 11.0f, card.right - 16.0f, card.top + 28.0f),
+                  kTextMuted);
+    }
+
+    const float left = card.left + 16.0f;
+    const float width = std::max(100.0f, card.right - card.left - 32.0f);
+    const float target_x = left;
+    const float status_x = left + width * 0.24f;
+    const float sent_x = left + width * 0.37f;
+    const float recv_x = left + width * 0.46f;
+    const float loss_x = left + width * 0.55f;
+    const float latency_x = left + width * 0.63f;
+    const float jitter_x = left + width * 0.83f;
+    const float right_edge = left + width;
+    const float col_gap = 6.0f;
+
+    const float header_top = card.top + 33.0f;
+    auto header = [&](float x, float next_x, const wchar_t* label, IDWriteTextFormat* format) {
+        draw_text(target, brush, format, label,
+                  D2D1::RectF(x, header_top, next_x - col_gap, header_top + 16.0f), kTextMuted);
+    };
+    header(target_x, status_x, L"TARGET", small_bold_left);
+    header(status_x, sent_x, L"STATUS", small_bold_left);
+    header(sent_x, recv_x, L"SENT", small_bold_right);
+    header(recv_x, loss_x, L"RECEIVED", small_bold_right);
+    header(loss_x, latency_x, L"LOSS", small_bold_right);
+    header(latency_x, jitter_x, L"MIN / AVG / MAX MS", small_bold_right);
+    header(jitter_x, right_edge, L"JITTER AVG/MAX MS", small_bold_right);
+
+    brush->SetColor(color(pal().divider));
+    target->DrawLine(D2D1::Point2F(left, card.top + 51.0f), D2D1::Point2F(right_edge, card.top + 51.0f),
+                     brush, 1.0f);
+
+    if (!model.has_snapshot() || model.snapshot().targets.empty()) {
+        draw_text(target, brush, small_left,
+                  model.has_snapshot() ? L"No targets configured." : L"Waiting for monitoring session...",
+                  D2D1::RectF(left, layout.table_first_row_y + 6.0f, right_edge,
+                              layout.table_first_row_y + 26.0f),
+                  kTextSecondary);
+        return;
+    }
+
+    const auto& targets = model.snapshot().targets;
+    for (std::size_t i = 0; i < layout.table_visible_rows && i < targets.size(); ++i) {
+        const auto& entry = targets[i];
+        const float row_y = layout.table_first_row_y + static_cast<float>(i) * kRowHeight;
+        const D2D1_RECT_F row_rect = D2D1::RectF(left, row_y + 4.0f, right_edge, row_y + 24.0f);
+        const D2D1_RECT_F status_cell = D2D1::RectF(status_x, row_rect.top, sent_x - col_gap, row_rect.bottom);
+
+        std::wstring status = L"Disabled";
+        UINT32 status_color = kTextMuted;
+        if (entry.target.enabled) {
+            const std::string_view name = connection_status_name(entry.status);
+            status = widen(name);
+            if (entry.status == ConnectionStatus::Online) status_color = kGreen;
+            else if (entry.status == ConnectionStatus::Offline) status_color = pal().danger_text;
+            else status_color = kTextSecondary;
+        }
+        brush->SetColor(color(status_color));
+        target->FillEllipse(
+            D2D1::Ellipse(D2D1::Point2F(status_cell.left + 3.0f, (row_rect.top + row_rect.bottom) * 0.5f),
+                          3.0f, 3.0f),
+            brush);
+
+        auto cell = [&](float x, float next_x, IDWriteTextFormat* format, const std::wstring& text,
+                        UINT32 rgb) {
+            draw_text(target, brush, format, text,
+                      D2D1::RectF(x, row_rect.top, next_x - col_gap, row_rect.bottom), rgb);
+        };
+        cell(target_x, status_x, small_left, target_label(entry.target), kText);
+        cell(status_x + 12.0f, sent_x, small_left, status, status_color);
+        cell(sent_x, recv_x, small_right, std::to_wstring(entry.statistics.attempted), kText);
+        cell(recv_x, loss_x, small_right, std::to_wstring(entry.statistics.successful), kText);
+        cell(loss_x, latency_x, small_right,
+             format_number(entry.statistics.packet_loss_percent, 1) + L"%", kText);
+        cell(latency_x, jitter_x, small_right, format_latency_triplet(entry.statistics), kText);
+        cell(jitter_x, right_edge, small_right, format_jitter_pair(entry.statistics), kText);
+
+        if (i + 1 < layout.table_visible_rows && i + 1 < targets.size()) {
+            brush->SetColor(color(pal().divider));
+            target->DrawLine(D2D1::Point2F(left, row_y + kRowHeight),
+                             D2D1::Point2F(right_edge, row_y + kRowHeight), brush, 1.0f);
+        }
+    }
+
+    if (layout.table_overflow) {
+        const std::size_t hidden = targets.size() - layout.table_visible_rows;
+        draw_text(target, brush, small_left, L"+" + std::to_wstring(hidden) + L" more targets",
+                  D2D1::RectF(left, layout.table_overflow_y, right_edge, layout.table_overflow_y + 17.0f),
+                  kTextSecondary);
+    }
+}
+
+std::wstring format_local_time(std::chrono::system_clock::time_point at) {
+    const std::time_t raw = std::chrono::system_clock::to_time_t(at);
+    std::tm local{};
+    if (localtime_s(&local, &raw) != 0) return L"--:--:--";
+    wchar_t buffer[16]{};
+    std::swprintf(buffer, std::size(buffer), L"%02d:%02d:%02d", local.tm_hour, local.tm_min,
+                  local.tm_sec);
+    return buffer;
+}
+
+UINT32 alert_color(AlertType type) noexcept {
+    switch (type) {
+    case AlertType::ConnectionRecovery: return kGreen;
+    case AlertType::AverageJitter: return kOrange;
+    case AlertType::ConsecutiveTimeouts:
+    case AlertType::PacketLoss: return pal().danger_text;
+    }
+    return kTextSecondary;
+}
+
+UINT32 diagnostic_color(const DiagnosticFinding& finding) noexcept {
+    if (finding.state == DiagnosticState::Cleared) return kTextSecondary;
+    switch (finding.severity) {
+    case DiagnosticSeverity::Critical: return pal().danger_text;
+    case DiagnosticSeverity::Warning: return kOrange;
+    case DiagnosticSeverity::Info: return kGreen;
+    }
+    return kText;
+}
+
+std::wstring alert_target(const AlertEvent& event) {
+    if (!event.target_label.empty()) return widen(event.target_label);
+    if (!event.target_id.empty()) return widen(event.target_id);
+    return L"Network";
+}
+
+std::wstring diagnostic_scope(const DiagnosticFinding& finding) {
+    if (!finding.target_label.empty()) return widen(finding.target_label);
+    if (!finding.scope_id.empty()) return widen(finding.scope_id);
+    return L"Network-wide";
+}
+
+void draw_alerts(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
+                 IDWriteTextFormat* section_format, IDWriteTextFormat* small_left,
+                 IDWriteTextFormat* small_right, IDWriteTextFormat* small_bold_left,
+                 IDWriteTextFormat* small_wrap_left, const Layout& layout,
+                 const AlertDiagnosticsModel& data) {
+    const auto& card = layout.alerts_card;
+    draw_card(target, brush, card);
+    const float left = card.left + 16.0f;
+    const float right = card.right - 16.0f;
+    draw_text(target, brush, section_format, L"ALERTS",
+              D2D1::RectF(left, card.top + 12.0f, right - 120.0f, card.top + 28.0f), kTextSecondary);
+    const std::wstring caption = std::to_wstring(data.total_alerts_received()) + L" total";
+    draw_text(target, brush, small_right, caption,
+              D2D1::RectF(right - 120.0f, card.top + 12.0f, right, card.top + 28.0f), kTextMuted);
+    brush->SetColor(color(pal().divider));
+    target->DrawLine(D2D1::Point2F(left, card.top + 33.0f), D2D1::Point2F(right, card.top + 33.0f),
+                     brush, 1.0f);
+
+    const auto& entries = data.alerts();
+    const float content_top = card.top + 40.0f;
+    const float content_bottom = card.bottom - 24.0f;
+    const std::size_t fit =
+        content_bottom > content_top
+            ? static_cast<std::size_t>((content_bottom - content_top) / kAlertRowHeight)
+            : 0;
+    const std::size_t visible = std::min(fit, entries.size());
+
+    if (entries.empty()) {
+        draw_text(target, brush, small_left, L"No alerts yet.",
+                  D2D1::RectF(left, content_top + 4.0f, right, content_top + 22.0f), kTextSecondary);
+        draw_text(target, brush, small_left,
+                  L"Alerts appear here when monitoring detects an issue.",
+                  D2D1::RectF(left, content_top + 22.0f, right, content_top + 40.0f), kTextMuted);
+    } else {
+        for (std::size_t i = 0; i < visible; ++i) {
+            const auto& entry = entries[entries.size() - 1 - i];
+            const auto& alert = entry.notice.alert;
+            const float y = content_top + static_cast<float>(i) * kAlertRowHeight;
+            const UINT32 accent = alert_color(alert.type);
+            brush->SetColor(color(accent));
+            target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(left + 3.0f, y + 8.0f), 3.0f, 3.0f),
+                                brush);
+            const std::wstring heading =
+                format_local_time(entry.received_utc) + L"  " + alert_target(alert);
+            draw_text(target, brush, small_bold_left, heading,
+                      D2D1::RectF(left + 12.0f, y, right, y + 17.0f), accent);
+            std::wstring detail = L"[" + widen(alert_type_name(alert.type)) + L"]";
+            if (!alert.message.empty()) detail += L" " + widen(alert.message);
+            // Long messages wrap to a second line inside the row instead of
+            // being clipped at the card edge.
+            draw_text(target, brush, small_wrap_left, detail,
+                      D2D1::RectF(left + 12.0f, y + 16.0f, right, y + kAlertRowHeight - 5.0f),
+                      kTextSecondary);
+            if (i + 1 < visible) {
+                brush->SetColor(color(pal().divider));
+                target->DrawLine(D2D1::Point2F(left + 12.0f, y + kAlertRowHeight - 2.0f),
+                                 D2D1::Point2F(right, y + kAlertRowHeight - 2.0f), brush, 1.0f);
+            }
+        }
+    }
+
+    const std::size_t hidden = entries.size() - visible;
+    std::wstring footer;
+    UINT32 footer_color = kTextMuted;
+    if (data.dropped_alerts() > 0) {
+        footer = std::to_wstring(data.dropped_alerts()) + L" alert" +
+                 (data.dropped_alerts() == 1 ? L"" : L"s") + L" dropped (UI busy)";
+        if (hidden > 0) footer += L" \u00B7 " + std::to_wstring(hidden) + L" earlier";
+        footer_color = kOrange;
+    } else if (hidden > 0) {
+        footer = L"+" + std::to_wstring(hidden) + L" earlier alert" +
+                 (hidden == 1 ? L"" : L"s");
+    }
+    draw_text(target, brush, small_left, footer,
+              D2D1::RectF(left, card.bottom - 20.0f, right, card.bottom - 4.0f), footer_color);
+}
+
+void draw_diagnostics(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
+                      IDWriteTextFormat* section_format, IDWriteTextFormat* small_left,
+                      IDWriteTextFormat* small_right, IDWriteTextFormat* small_bold_left,
+                      IDWriteTextFormat* small_wrap_left, const Layout& layout,
+                      const AlertDiagnosticsModel& data) {
+    const auto& card = layout.diagnostics_card;
+    draw_card(target, brush, card);
+    const float left = card.left + 16.0f;
+    const float right = card.right - 16.0f;
+    draw_text(target, brush, section_format, L"DIAGNOSTICS",
+              D2D1::RectF(left, card.top + 12.0f, right - 150.0f, card.top + 28.0f), kTextSecondary);
+    const std::wstring caption = std::to_wstring(data.active_diagnostics().size()) +
+                                 L" active \u00B7 " +
+                                 std::to_wstring(data.cleared_diagnostics().size()) + L" cleared";
+    draw_text(target, brush, small_right, caption,
+              D2D1::RectF(right - 160.0f, card.top + 12.0f, right, card.top + 28.0f), kTextMuted);
+    brush->SetColor(color(pal().divider));
+    target->DrawLine(D2D1::Point2F(left, card.top + 33.0f), D2D1::Point2F(right, card.top + 33.0f),
+                     brush, 1.0f);
+
+    const std::size_t total =
+        data.active_diagnostics().size() + data.cleared_diagnostics().size();
+    const float content_top = card.top + 40.0f;
+    const float content_bottom = card.bottom - 24.0f;
+    const std::size_t fit =
+        content_bottom > content_top
+            ? static_cast<std::size_t>((content_bottom - content_top) / kDiagnosticRowHeight)
+            : 0;
+    const std::size_t visible = std::min(fit, total);
+
+    if (total == 0) {
+        draw_text(target, brush, small_left, L"No diagnostic findings.",
+                  D2D1::RectF(left, content_top + 4.0f, right, content_top + 22.0f), kTextSecondary);
+        draw_text(target, brush, small_left,
+                  L"Active and cleared findings appear while monitoring runs.",
+                  D2D1::RectF(left, content_top + 22.0f, right, content_top + 40.0f), kTextMuted);
+    } else {
+        std::size_t drawn = 0;
+        auto draw_one = [&](const DiagnosticFinding& finding) {
+            const float y = content_top + static_cast<float>(drawn) * kDiagnosticRowHeight;
+            const UINT32 accent = diagnostic_color(finding);
+            const std::wstring heading = widen(diagnostic_state_name(finding.state)) +
+                                         L" \u00B7 " +
+                                         widen(diagnostic_severity_name(finding.severity)) +
+                                         L" \u00B7 " +
+                                         widen(diagnostic_category_name(finding.category));
+            draw_text(target, brush, small_bold_left, heading,
+                      D2D1::RectF(left, y, right, y + 16.0f), accent);
+            const std::wstring meta = widen(diagnostic_basis_name(finding.basis)) + L" \u00B7 " +
+                                      diagnostic_scope(finding);
+            draw_text(target, brush, small_left, meta,
+                      D2D1::RectF(left, y + 16.0f, right, y + 31.0f), kTextSecondary);
+            draw_text(target, brush, small_wrap_left, widen(finding.explanation),
+                      D2D1::RectF(left, y + 31.0f, right, y + 63.0f), kTextSecondary);
+            ++drawn;
+            if (drawn < visible) {
+                brush->SetColor(color(pal().divider));
+                target->DrawLine(D2D1::Point2F(left, y + kDiagnosticRowHeight - 3.0f),
+                                 D2D1::Point2F(right, y + kDiagnosticRowHeight - 3.0f), brush, 1.0f);
+            }
+        };
+        for (const auto& finding : data.active_diagnostics()) {
+            if (drawn >= visible) break;
+            draw_one(finding);
+        }
+        for (const auto& finding : data.cleared_diagnostics()) {
+            if (drawn >= visible) break;
+            draw_one(finding);
+        }
+    }
+
+    if (total > visible) {
+        const std::size_t hidden = total - visible;
+        const std::wstring footer = L"+" + std::to_wstring(hidden) + L" more finding" +
+                                    (hidden == 1 ? L"" : L"s");
+        draw_text(target, brush, small_left, footer,
+                  D2D1::RectF(left, card.bottom - 20.0f, right, card.bottom - 4.0f), kTextMuted);
+    }
+}
+}  // namespace
+
+std::wstring format_local_datetime(std::chrono::system_clock::time_point at, bool seconds) {
+    const std::time_t raw = std::chrono::system_clock::to_time_t(at);
+    std::tm local{};
+    if (localtime_s(&local, &raw) != 0) return L"--";
+    wchar_t buffer[32]{};
+    if (seconds) {
+        std::swprintf(buffer, std::size(buffer), L"%04d-%02d-%02d %02d:%02d:%02d",
+                      local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour,
+                      local.tm_min, local.tm_sec);
+    } else {
+        std::swprintf(buffer, std::size(buffer), L"%04d-%02d-%02d %02d:%02d",
+                      local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour,
+                      local.tm_min);
+    }
+    return buffer;
+}
+
+std::wstring format_local_short(std::chrono::system_clock::time_point at) {
+    const std::time_t raw = std::chrono::system_clock::to_time_t(at);
+    std::tm local{};
+    if (localtime_s(&local, &raw) != 0) return L"--";
+    wchar_t buffer[24]{};
+    std::swprintf(buffer, std::size(buffer), L"%02d-%02d %02d:%02d", local.tm_mon + 1, local.tm_mday,
+                  local.tm_hour, local.tm_min);
+    return buffer;
+}
+
+std::wstring join_strings(const std::vector<std::string>& items) {
+    std::wstring out;
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        if (i > 0) out += L", ";
+        out += widen(items[i]);
+    }
+    return out;
+}
+
+const wchar_t* session_state_text(HistorySessionState state) noexcept {
+    switch (state) {
+    case HistorySessionState::Active: return L"Active";
+    case HistorySessionState::Clean: return L"Clean";
+    case HistorySessionState::Unclean: return L"Unclean";
+    case HistorySessionState::Unfinished: return L"Unfinished";
+    }
+    return L"Unknown";
+}
+
+UINT32 session_state_color(HistorySessionState state) noexcept {
+    switch (state) {
+    case HistorySessionState::Active: return pal().info;
+    case HistorySessionState::Clean: return kGreen;
+    case HistorySessionState::Unclean: return pal().danger_text;
+    case HistorySessionState::Unfinished: return kOrange;
+    }
+    return kTextSecondary;
+}
+
+UINT32 quality_status_color(QualityStatus status) noexcept {
+    switch (status) {
+    case QualityStatus::Good: return kGreen;
+    case QualityStatus::Poor: return kOrange;
+    case QualityStatus::RecurringPoor: return pal().danger_text;
+    case QualityStatus::InsufficientData: return kTextMuted;
+    }
+    return kTextSecondary;
+}
+
+std::wstring history_summary_text(const HistoryQualityUiState& hq) {
+    if (!hq.history) {
+        return hq.history_loading ? L"Loading history..." : L"Select a range to load history.";
+    }
+    const auto& data = *hq.history;
+    if (!data.error.empty()) return L"History query failed: " + widen(data.error);
+    std::wstring text;
+    if (data.from_utc && data.to_utc) {
+        text = format_local_datetime(*data.from_utc, false) + L" - " +
+               format_local_datetime(*data.to_utc, false);
+    } else {
+        text = L"No stored samples yet";
+    }
+    text += L" \u00B7 " + std::to_wstring(data.samples_scanned) + L" samples";
+    if (data.chart.targets_truncated) text += L" \u00B7 chart shows first 8 targets";
+    if (hq.history_loading) text += L" \u00B7 refreshing...";
+    return text;
+}
+
+bool targets_are_editable(const DashboardUiState& ui, const TargetsUiState& state) noexcept {
+    return ui.host_ready && !ui.host_running && !ui.command_pending && !ui.host_error &&
+           !ui.closing && !state.busy;
+}
+
+bool settings_are_editable(const DashboardUiState& ui, const SettingsUiState& state) noexcept {
+    return ui.host_ready && !ui.host_error && !ui.closing && !state.busy;
+}
+
+void draw_input(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
+                IDWriteTextFormat* input_format, const D2D1_RECT_F& rect,
+                const std::wstring& text, const wchar_t* placeholder, bool focused,
+                bool enabled) {
+    const UINT32 fill = enabled ? kCardBgDark : kDisabledBg;
+    const UINT32 border = focused && enabled ? pal().focus_ring : (enabled ? kBorder : kDisabledBorder);
+    brush->SetColor(color(fill));
+    target->FillRoundedRectangle(D2D1::RoundedRect(rect, 6.0f, 6.0f), brush);
+    brush->SetColor(color(border));
+    target->DrawRoundedRectangle(D2D1::RoundedRect(rect, 6.0f, 6.0f), brush, focused ? 1.5f : 1.0f);
+    const D2D1_RECT_F text_rect =
+        D2D1::RectF(rect.left + 10.0f, rect.top + 2.0f, rect.right - 10.0f, rect.bottom - 2.0f);
+    if (text.empty()) {
+        draw_text(target, brush, input_format, placeholder, text_rect,
+                  enabled ? kTextMuted : kDisabledText);
+        return;
+    }
+    std::wstring shown = text;
+    if (focused && enabled) shown += L"|";
+    draw_text(target, brush, input_format, shown, text_rect,
+              enabled ? kText : kDisabledText);
+}
+
+void draw_checkbox(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
+                   IDWriteTextFormat* label_format, const D2D1_RECT_F& rect,
+                   const wchar_t* label, bool checked, bool enabled, bool hot) {
+    const D2D1_RECT_F box = D2D1::RectF(rect.left, rect.top + 2.0f, rect.left + 18.0f,
+                                        rect.top + 20.0f);
+    brush->SetColor(color(checked ? (enabled ? kBlue : kDisabledBorder) : kCardBgDark));
+    target->FillRoundedRectangle(D2D1::RoundedRect(box, 4.0f, 4.0f), brush);
+    const UINT32 border = hot && enabled ? lerp_color(kBorder, pal().focus_ring, g_hover_blend)
+                                         : (enabled ? kBorder : kDisabledBorder);
+    brush->SetColor(color(border));
+    target->DrawRoundedRectangle(D2D1::RoundedRect(box, 4.0f, 4.0f), brush, 1.0f);
+    if (checked) {
+        draw_text(target, brush, label_format, L"\u2713",
+                  D2D1::RectF(box.left, box.top - 1.0f, box.right, box.bottom - 1.0f), pal().on_accent);
+    }
+    draw_text(target, brush, label_format, label,
+              D2D1::RectF(rect.left + 27.0f, rect.top, rect.right, rect.bottom),
+              enabled ? kText : kDisabledText);
+}
+
+void draw_range_button(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
+                       IDWriteTextFormat* button_format, const D2D1_RECT_F& rect,
+                       const wchar_t* label, bool active, DashboardControl control,
+                       DashboardControl hot, DashboardControl pressed) {
+    draw_button(target, brush, button_format, rect, label, true, hot == control,
+                pressed == control, active ? kBlue : kCardBgDark,
+                active ? kBlueHover : kBorder, kBluePressed);
+}
+
+void draw_targets_view(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
+                       IDWriteTextFormat* section_format, IDWriteTextFormat* small_left,
+                       IDWriteTextFormat* small_right, IDWriteTextFormat* small_bold_left,
+                       IDWriteTextFormat* small_bold_right, IDWriteTextFormat* button_format,
+                       IDWriteTextFormat* wrap_format,
+                       IDWriteTextFormat* input_format, const TargetsPageLayout& page,
+                       const DashboardModel& model, const DashboardUiState& ui,
+                       const TargetsUiState& state, DashboardControl hot, DashboardControl pressed) {
+    const bool editable = targets_are_editable(ui, state);
+    std::wstring summary;
+    UINT32 summary_color = kTextSecondary;
+    if (state.busy) {
+        summary = L"Applying target change...";
+    } else if (!state.message.empty()) {
+        summary = widen(state.message);
+        summary_color = state.message_error ? pal().danger_text : kGreen;
+    } else if (!ui.host_ready) {
+        summary = L"Waiting for monitoring session...";
+    } else if (ui.host_running) {
+        summary = L"Monitoring is running - stop it to add, edit, delete or disable targets.";
+        summary_color = kOrange;
+    } else {
+        summary = L"Add IPv4 or domain targets. Changes persist immediately in SQLite.";
+    }
+    draw_card(target, brush, page.toolbar);
+    draw_text(target, brush, section_format, L"TARGET MANAGEMENT",
+              D2D1::RectF(page.toolbar.left + 16.0f, page.toolbar.top + 9.0f,
+                          page.new_button.left - 12.0f, page.toolbar.top + 25.0f),
+              kTextSecondary);
+    draw_text(target, brush, small_left, summary,
+              D2D1::RectF(page.toolbar.left + 16.0f, page.toolbar.top + 29.0f,
+                          page.new_button.left - 12.0f, page.toolbar.top + 49.0f),
+              summary_color);
+    draw_button(target, brush, button_format, page.new_button, L"New Target", editable,
+                hot == DashboardControl::TargetsNew, pressed == DashboardControl::TargetsNew,
+                kBlue, kBlueHover, kBluePressed);
+
+    const auto targets = model.has_snapshot()
+                             ? std::vector<TargetSnapshot>(model.snapshot().targets)
+                             : std::vector<TargetSnapshot>{};
+    const std::size_t total = targets.size();
+    const std::size_t max_page = total == 0 ? 0 : (total - 1) / target_page_size;
+    const std::size_t page_index = std::min(state.page, max_page);
+    const std::size_t first = page_index * target_page_size;
+
+    draw_card(target, brush, page.list);
+    draw_text(target, brush, section_format, L"TARGETS",
+              D2D1::RectF(page.list.left + 16.0f, page.list.top + 10.0f,
+                          page.list.right - 120.0f, page.list.top + 26.0f), kTextSecondary);
+    draw_text(target, brush, small_right,
+              std::to_wstring(total) + (total == 1 ? L" target" : L" targets"),
+              D2D1::RectF(page.list.right - 130.0f, page.list.top + 10.0f,
+                          page.list.right - 16.0f, page.list.top + 26.0f), kTextMuted);
+
+    if (!model.has_snapshot()) {
+        draw_text(target, brush, small_left, L"Waiting for targets from the monitoring session...",
+                  D2D1::RectF(page.list.left + 16.0f, page.list.top + 48.0f,
+                              page.list.right - 16.0f, page.list.top + 70.0f), kTextSecondary);
+    } else if (total == 0) {
+        draw_text(target, brush, small_left, L"No targets configured.",
+                  D2D1::RectF(page.list.left + 16.0f, page.list.top + 48.0f,
+                              page.list.right - 16.0f, page.list.top + 70.0f), kTextSecondary);
+        draw_text(target, brush, small_left, L"Click New Target to add one.",
+                  D2D1::RectF(page.list.left + 16.0f, page.list.top + 68.0f,
+                              page.list.right - 16.0f, page.list.top + 90.0f), kTextMuted);
+    } else {
+        const std::size_t visible = std::min(target_page_size, total - first);
+        for (std::size_t row = 0; row < visible; ++row) {
+            const std::size_t index = first + row;
+            const auto& entry = targets[index].target;
+            const D2D1_RECT_F rect = target_row_rect(page, row);
+            const bool selected = widen(entry.id) == state.edit_id;
+            brush->SetColor(color(selected ? lerp_color(kCardBg, kBlue, 0.16f) : kCardBgDark));
+            target->FillRoundedRectangle(D2D1::RoundedRect(rect, 6.0f, 6.0f), brush);
+            brush->SetColor(color(selected ? kBlue : pal().divider));
+            target->DrawRoundedRectangle(D2D1::RoundedRect(rect, 6.0f, 6.0f), brush, 1.0f);
+            draw_text(target, brush, small_bold_left, widen(entry.display_name),
+                      D2D1::RectF(rect.left + 10.0f, rect.top + 3.0f,
+                                  rect.right - 96.0f, rect.top + 20.0f), kText);
+            draw_text(target, brush, small_left,
+                      widen(entry.ipv4) + L" \u00B7 " + std::to_wstring(entry.timeout.count()) + L" ms",
+                      D2D1::RectF(rect.left + 10.0f, rect.top + 19.0f,
+                                  rect.right - 96.0f, rect.top + 36.0f), kTextSecondary);
+            draw_text(target, brush, small_bold_right, entry.enabled ? L"ENABLED" : L"DISABLED",
+                      D2D1::RectF(rect.right - 92.0f, rect.top + 6.0f,
+                                  rect.right - 10.0f, rect.top + 22.0f),
+                      entry.enabled ? kGreen : kTextMuted);
+            draw_text(target, brush, small_right, widen(entry.id),
+                      D2D1::RectF(rect.right - 92.0f, rect.top + 20.0f,
+                                  rect.right - 10.0f, rect.top + 36.0f), kTextMuted);
+        }
+    }
+
+    draw_button(target, brush, button_format, page.prev_button, L"Prev", page_index > 0,
+                hot == DashboardControl::TargetsPrev, pressed == DashboardControl::TargetsPrev,
+                kBlue, kBlueHover, kBluePressed);
+    draw_button(target, brush, button_format, page.next_button, L"Next", page_index < max_page,
+                hot == DashboardControl::TargetsNext, pressed == DashboardControl::TargetsNext,
+                kBlue, kBlueHover, kBluePressed);
+
+    draw_card(target, brush, page.form);
+    const bool add_mode = state.edit_id.empty();
+    draw_text(target, brush, section_format, add_mode ? L"ADD TARGET" : L"EDIT TARGET",
+              D2D1::RectF(page.form.left + 24.0f, page.form.top + 12.0f,
+                          page.form.right - 24.0f, page.form.top + 30.0f), kTextSecondary);
+    draw_text(target, brush, small_right, add_mode ? std::wstring{L"New"} : state.edit_id,
+              D2D1::RectF(page.form.left + 24.0f, page.form.top + 14.0f,
+                          page.form.right - 24.0f, page.form.top + 30.0f), kTextMuted);
+    draw_text(target, brush, small_bold_left, L"DISPLAY NAME",
+              D2D1::RectF(page.name_field.left, page.form.top + 50.0f,
+                          page.name_field.right, page.form.top + 68.0f), kTextMuted);
+    draw_input(target, brush, input_format, page.name_field, state.name, L"e.g. Office gateway",
+               state.focus == 1, editable);
+    draw_text(target, brush, small_bold_left, L"ADDRESS (IPv4 OR DOMAIN)",
+              D2D1::RectF(page.address_field.left, page.form.top + 122.0f,
+                          page.address_field.right, page.form.top + 140.0f), kTextMuted);
+    draw_input(target, brush, input_format, page.address_field, state.address,
+               L"e.g. 8.8.8.8 or example.com", state.focus == 2, editable);
+    draw_checkbox(target, brush, small_left, page.enabled_box, L"Enabled", state.enabled, editable,
+                  hot == DashboardControl::TargetEnabled);
+
+    draw_text(target, brush, wrap_format,
+              state.message.empty()
+                  ? L"Addresses are validated and duplicates are rejected. The current probe timeout is applied to new targets."
+                  : widen(state.message),
+              D2D1::RectF(page.form.left + 24.0f, page.form.top + 244.0f,
+                          page.form.right - 24.0f, page.save_button.top - 8.0f),
+              state.message.empty() ? kTextMuted
+                                    : (state.message_error ? pal().danger_text : kGreen));
+    draw_button(target, brush, button_format, page.delete_button, L"Delete",
+                editable && !add_mode, hot == DashboardControl::TargetsDelete,
+                pressed == DashboardControl::TargetsDelete, kRed, kRedHover, kRedPressed);
+    draw_button(target, brush, button_format, page.save_button,
+                add_mode ? L"Add Target" : L"Save Changes", editable,
+                hot == DashboardControl::TargetsSave, pressed == DashboardControl::TargetsSave,
+                kBlue, kBlueHover, kBluePressed);
+}
+
+void draw_settings_view(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
+                        IDWriteTextFormat* section_format, IDWriteTextFormat* small_left,
+                        IDWriteTextFormat* small_bold_left, IDWriteTextFormat* button_format,
+                        IDWriteTextFormat* wrap_format, IDWriteTextFormat* input_format,
+                        const SettingsPageLayout& page, const DashboardUiState& ui,
+                        const SettingsUiState& state, DashboardControl hot,
+                        DashboardControl pressed) {
+    const bool editable = settings_are_editable(ui, state);
+    std::wstring summary;
+    UINT32 summary_color = kTextSecondary;
+    if (state.busy) {
+        summary = L"Saving and applying settings...";
+    } else if (!state.message.empty()) {
+        summary = widen(state.message);
+        summary_color = state.message_error ? pal().danger_text : kGreen;
+    } else if (!ui.host_ready) {
+        summary = L"Waiting for monitoring session...";
+    } else {
+        summary = L"Probe timing, alert channels and appearance. Persisted in data/gui-settings.cfg.";
+    }
+    draw_card(target, brush, page.toolbar);
+    draw_text(target, brush, section_format, L"SETTINGS",
+              D2D1::RectF(page.toolbar.left + 16.0f, page.toolbar.top + 9.0f,
+                          page.toolbar.right - 16.0f, page.toolbar.top + 25.0f), kTextSecondary);
+    draw_text(target, brush, small_left, summary,
+              D2D1::RectF(page.toolbar.left + 16.0f, page.toolbar.top + 29.0f,
+                          page.toolbar.right - 16.0f, page.toolbar.top + 49.0f),
+              summary_color);
+
+    draw_card(target, brush, page.card);
+    draw_text(target, brush, section_format, L"MONITORING, ALERTS & APPEARANCE",
+              D2D1::RectF(page.card.left + 28.0f, page.card.top + 12.0f,
+                          page.card.right - 300.0f, page.card.top + 30.0f), kTextSecondary);
+    if (!state.file_notice.empty()) {
+        draw_text(target, brush, wrap_format, widen(state.file_notice),
+                  D2D1::RectF(page.card.left + 360.0f, page.card.top + 14.0f,
+                              page.card.right - 28.0f, page.card.top + 120.0f),
+                  state.file_warning ? kOrange : kTextMuted);
+    }
+
+    draw_text(target, brush, small_bold_left, L"PROBE INTERVAL (MS)",
+              D2D1::RectF(page.interval_field.left, page.card.top + 48.0f,
+                          page.interval_field.right, page.card.top + 66.0f), kTextMuted);
+    draw_input(target, brush, input_format, page.interval_field, state.interval_text, L"1000",
+               state.focus == 1, editable);
+    draw_text(target, brush, small_left, L"100 - 60000 ms between cycles",
+              D2D1::RectF(page.interval_field.right + 16.0f, page.interval_field.top + 8.0f,
+                          page.card.right - 28.0f, page.interval_field.bottom), kTextMuted);
+
+    draw_text(target, brush, small_bold_left, L"PROBE TIMEOUT (MS)",
+              D2D1::RectF(page.timeout_field.left, page.card.top + 124.0f,
+                          page.timeout_field.right, page.card.top + 142.0f), kTextMuted);
+    draw_input(target, brush, input_format, page.timeout_field, state.timeout_text, L"1000",
+               state.focus == 2, editable);
+    draw_text(target, brush, small_left, L"50 - 30000 ms per target",
+              D2D1::RectF(page.timeout_field.right + 16.0f, page.timeout_field.top + 8.0f,
+                          page.card.right - 28.0f, page.timeout_field.bottom), kTextMuted);
+
+    draw_checkbox(target, brush, small_left, page.sound_box, L"Sound alerts", state.sound_enabled,
+                  editable, hot == DashboardControl::SettingsSound);
+    draw_checkbox(target, brush, small_left, page.visual_box, L"Visual alerts", state.visual_enabled,
+                  editable, hot == DashboardControl::SettingsVisual);
+
+    draw_text(target, brush, small_bold_left, L"THEME",
+              D2D1::RectF(page.sound_box.left, page.theme_dark_button.top + 5.0f,
+                          page.theme_dark_button.left - 8.0f, page.theme_dark_button.bottom - 5.0f),
+              kTextMuted);
+    draw_range_button(target, brush, button_format, page.theme_dark_button, L"Dark",
+                      state.theme == GuiTheme::Dark, DashboardControl::SettingsThemeDark, hot, pressed);
+    draw_range_button(target, brush, button_format, page.theme_light_button, L"Light",
+                      state.theme == GuiTheme::Light, DashboardControl::SettingsThemeLight, hot,
+                      pressed);
+
+    draw_text(target, brush, wrap_format,
+              L"Sound uses the Windows warning beep. Visual alerts control whether new alert events appear in the Live alerts feed. Theme previews immediately and is stored by Save Settings. Timing changes apply to a running monitor without closing the SQLite session.",
+              D2D1::RectF(page.sound_box.left, page.theme_dark_button.bottom + 10.0f,
+                          page.card.right - 28.0f, page.defaults_button.top - 8.0f), kTextMuted);
+
+    const std::wstring note = !state.message.empty()
+                                  ? widen(state.message)
+                                  : (state.file_warning && !state.file_notice.empty()
+                                         ? widen(state.file_notice)
+                                         : std::wstring{});
+    draw_text(target, brush, wrap_format, note,
+              D2D1::RectF(page.card.left + 28.0f, page.defaults_button.top - 40.0f,
+                          page.card.right - 28.0f, page.defaults_button.top - 6.0f),
+              state.message_error || state.file_warning ? pal().danger_text : kGreen);
+
+    draw_button(target, brush, button_format, page.defaults_button, L"Restore Defaults", editable,
+                hot == DashboardControl::SettingsDefaults,
+                pressed == DashboardControl::SettingsDefaults, kCardBgDark, kBorder, kBluePressed);
+    draw_button(target, brush, button_format, page.save_button, L"Save Settings", editable,
+                hot == DashboardControl::SettingsSave,
+                pressed == DashboardControl::SettingsSave, kBlue, kBlueHover, kBluePressed);
+}
+
+void draw_history_view(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
+                       IDWriteTextFormat* section_format, IDWriteTextFormat* small_left,
+                       IDWriteTextFormat* small_right, IDWriteTextFormat* small_center,
+                       IDWriteTextFormat* small_bold_left,
+                       IDWriteTextFormat* button_format, IDWriteTextFormat* center_format,
+                       IDWriteTextFormat* wrap_format, const HistoryPageLayout& page,
+                       const HistoryQualityUiState& hq, DashboardControl hot,
+                       DashboardControl pressed) {
+    const auto& history = hq.history;
+    const std::wstring summary = history_summary_text(hq);
+    const UINT32 summary_color =
+        history && !history->error.empty() ? pal().danger_text : kTextSecondary;
+
+    draw_card(target, brush, page.toolbar);
+    draw_text(target, brush, section_format, L"HISTORY",
+              D2D1::RectF(page.toolbar.left + 16.0f, page.toolbar.top + 9.0f,
+                          page.toolbar.right - 260.0f, page.toolbar.top + 25.0f),
+              kTextSecondary);
+    draw_text(target, brush, small_left, summary,
+              D2D1::RectF(page.toolbar.left + 16.0f, page.toolbar.top + 29.0f,
+                          page.toolbar.right - 260.0f, page.toolbar.top + 49.0f),
+              summary_color);
+    const std::array<const wchar_t*, 4> range_labels{L"24H", L"7D", L"30D", L"ALL"};
+    const std::array<HistoryRangePreset, 4> ranges{
+        HistoryRangePreset::Last24Hours, HistoryRangePreset::Last7Days,
+        HistoryRangePreset::Last30Days, HistoryRangePreset::All};
+    const std::array<DashboardControl, 4> range_controls{
+        DashboardControl::HistoryRange24h, DashboardControl::HistoryRange7d,
+        DashboardControl::HistoryRange30d, DashboardControl::HistoryRangeAll};
+    for (std::size_t i = 0; i < ranges.size(); ++i) {
+        draw_range_button(target, brush, button_format, page.range_buttons[i], range_labels[i],
+                          hq.history_range == ranges[i], range_controls[i], hot, pressed);
+    }
+
+    draw_card(target, brush, page.sessions);
+    draw_text(target, brush, section_format, L"MONITORING SESSIONS",
+              D2D1::RectF(page.sessions.left + 16.0f, page.sessions.top + 10.0f,
+                          page.sessions.right - 80.0f, page.sessions.top + 26.0f),
+              kTextSecondary);
+    draw_text(target, brush, small_right, L"Newest first",
+              D2D1::RectF(page.sessions.right - 90.0f, page.sessions.top + 10.0f,
+                          page.sessions.right - 16.0f, page.sessions.top + 26.0f),
+              kTextMuted);
+    brush->SetColor(color(pal().divider));
+    target->DrawLine(D2D1::Point2F(page.sessions.left + 16.0f, page.sessions.top + 33.0f),
+                     D2D1::Point2F(page.sessions.right - 16.0f, page.sessions.top + 33.0f), brush, 1.0f);
+
+    const float session_content_top = page.sessions.top + 40.0f;
+    const float session_content_bottom = page.sessions.bottom - 44.0f;
+    if (!history) {
+        draw_text(target, brush, small_left,
+                  hq.history_loading ? L"Loading sessions..." : L"No history loaded.",
+                  D2D1::RectF(page.sessions.left + 16.0f, session_content_top,
+                              page.sessions.right - 16.0f, session_content_top + 20.0f),
+                  kTextSecondary);
+    } else if (!history->error.empty()) {
+        draw_text(target, brush, wrap_format, widen(history->error),
+                  D2D1::RectF(page.sessions.left + 16.0f, session_content_top,
+                              page.sessions.right - 16.0f, session_content_bottom),
+                  pal().danger_text);
+    } else if (history->sessions.empty()) {
+        draw_text(target, brush, small_left, L"No monitoring sessions in this range.",
+                  D2D1::RectF(page.sessions.left + 16.0f, session_content_top,
+                              page.sessions.right - 16.0f, session_content_top + 20.0f),
+                  kTextSecondary);
+        draw_text(target, brush, small_left, L"Start monitoring to create history.",
+                  D2D1::RectF(page.sessions.left + 16.0f, session_content_top + 20.0f,
+                              page.sessions.right - 16.0f, session_content_top + 40.0f),
+                  kTextMuted);
+    } else {
+        const std::size_t visible =
+            std::min(kHistoryVisibleSessions, history->sessions.size());
+        for (std::size_t i = 0; i < visible; ++i) {
+            const auto& item = history->sessions[i];
+            const float y = session_content_top + static_cast<float>(i) * kHistoryRowHeight;
+            if (y + 34.0f > session_content_bottom + 6.0f) break;
+            const UINT32 accent = session_state_color(item.state);
+            const std::wstring heading = L"#" + std::to_wstring(item.id) + L"  " +
+                                         session_state_text(item.state);
+            brush->SetColor(color(accent));
+            target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(page.sessions.left + 20.0f, y + 9.0f),
+                                              3.0f, 3.0f),
+                                brush);
+            draw_text(target, brush, small_bold_left, heading,
+                      D2D1::RectF(page.sessions.left + 30.0f, y,
+                                  page.sessions.right - 16.0f, y + 18.0f),
+                      accent);
+            const std::wstring end_text =
+                item.ended_utc
+                    ? format_local_datetime(*item.ended_utc, false)
+                    : (item.state == HistorySessionState::Active ? std::wstring(L"in progress")
+                                                                 : std::wstring(L"no end recorded"));
+            const std::wstring times =
+                format_local_datetime(item.started_utc, false) + L" - " + end_text;
+            draw_text(target, brush, small_left, times,
+                      D2D1::RectF(page.sessions.left + 30.0f, y + 17.0f,
+                                  page.sessions.right - 16.0f, y + 35.0f),
+                      kTextSecondary);
+            if (i + 1 < visible) {
+                brush->SetColor(color(pal().divider));
+                target->DrawLine(
+                    D2D1::Point2F(page.sessions.left + 16.0f, y + kHistoryRowHeight - 2.0f),
+                    D2D1::Point2F(page.sessions.right - 16.0f, y + kHistoryRowHeight - 2.0f),
+                    brush, 1.0f);
+            }
+        }
+    }
+
+    const bool prev_enabled = history && !hq.history_loading && history->session_offset > 0;
+    const bool next_enabled =
+        history && !hq.history_loading && history->sessions_has_more;
+    draw_button(target, brush, button_format, page.prev_button, L"Prev", prev_enabled,
+                hot == DashboardControl::HistoryPrev, pressed == DashboardControl::HistoryPrev,
+                kBlue, kBlueHover, kBluePressed);
+    draw_button(target, brush, button_format, page.next_button, L"Next", next_enabled,
+                hot == DashboardControl::HistoryNext, pressed == DashboardControl::HistoryNext,
+                kBlue, kBlueHover, kBluePressed);
+
+    // Latency chart.
+    draw_card(target, brush, page.latency);
+    const bool truncated =
+        history && history->error.empty() && history->chart.targets_truncated;
+    const float caption_width = truncated ? 380.0f : 240.0f;
+    draw_text(target, brush, section_format, L"PING LATENCY (AVG PER BUCKET, MS)",
+              D2D1::RectF(page.latency.left + 16.0f, page.latency.top + 10.0f,
+                          page.latency.right - caption_width, page.latency.top + 26.0f),
+              kTextSecondary);
+    if (history && !history->error.empty()) {
+        draw_text(target, brush, center_format, L"History query failed.",
+                  D2D1::RectF(page.latency_plot.left, page.latency_plot.top,
+                              page.latency_plot.right, page.latency_plot.bottom),
+                  pal().danger_text);
+    } else if (!history) {
+        draw_text(target, brush, center_format,
+                  hq.history_loading ? L"Loading historical latency..." : L"No history loaded.",
+                  D2D1::RectF(page.latency_plot.left, page.latency_plot.top,
+                              page.latency_plot.right, page.latency_plot.bottom),
+                  kTextSecondary);
+    } else {
+        const auto& chart = history->chart;
+        std::wstring caption;
+        if (chart.targets_truncated) {
+            caption = L"Showing first " + std::to_wstring(history_max_chart_targets) +
+                      L" targets only \u00B7 " + std::to_wstring(history->samples_scanned) +
+                      L" samples \u00B7 " + std::to_wstring(chart.bucket_start_utc.size()) + L" buckets";
+        } else {
+            caption = std::to_wstring(history->samples_scanned) + L" samples \u00B7 " +
+                      std::to_wstring(chart.bucket_start_utc.size()) + L" buckets";
+        }
+        draw_text(target, brush, small_right, caption,
+                  D2D1::RectF(page.latency.right - caption_width, page.latency.top + 10.0f,
+                              page.latency.right - 16.0f, page.latency.top + 26.0f),
+                  chart.targets_truncated ? kOrange : kTextMuted);
+        double max_latency = 0.0;
+        bool has_valid = false;
+        for (const auto& series : chart.latency_series) {
+            for (const auto& value : series.average_latency_ms) {
+                if (value) {
+                    has_valid = true;
+                    max_latency = std::max(max_latency, *value);
+                }
+            }
+        }
+        const float legend_left = page.latency.left + 16.0f;
+        const float legend_right = page.latency.right - 16.0f;
+        if (!chart.latency_series.empty()) {
+            const float slot = std::min(140.0f, (legend_right - legend_left) /
+                                                     static_cast<float>(chart.latency_series.size()));
+            for (std::size_t i = 0; i < chart.latency_series.size(); ++i) {
+                const float x = legend_left + static_cast<float>(i) * slot;
+                brush->SetColor(color(kSeriesPalette[i % std::size(kSeriesPalette)]));
+                target->FillEllipse(
+                    D2D1::Ellipse(D2D1::Point2F(x + 4.0f, page.latency.top + 41.0f), 3.5f, 3.5f),
+                    brush);
+                draw_text(target, brush, small_left, widen(chart.latency_series[i].target_id),
+                          D2D1::RectF(x + 12.0f, page.latency.top + 32.0f, x + slot - 6.0f,
+                                      page.latency.top + 50.0f),
+                          kTextSecondary);
+            }
+        }
+        const auto& plot = page.latency_plot;
+        const float plot_width = std::max(1.0f, plot.right - plot.left);
+        const float plot_height = std::max(1.0f, plot.bottom - plot.top);
+        brush->SetColor(color(kCardBgDark));
+        target->FillRoundedRectangle(D2D1::RoundedRect(plot, 6.0f, 6.0f), brush);
+        brush->SetColor(color(kGrid, 0.65f));
+        for (int i = 0; i <= 4; ++i) {
+            const float y = plot.bottom - plot_height * static_cast<float>(i) / 4.0f;
+            target->DrawLine(D2D1::Point2F(plot.left, y), D2D1::Point2F(plot.right, y), brush, 1.0f);
+        }
+        for (int i = 0; i <= 6; ++i) {
+            const float x = plot.left + plot_width * static_cast<float>(i) / 6.0f;
+            target->DrawLine(D2D1::Point2F(x, plot.top), D2D1::Point2F(x, plot.bottom), brush, 1.0f);
+        }
+        brush->SetColor(color(kBorder, 0.9f));
+        target->DrawRoundedRectangle(D2D1::RoundedRect(plot, 6.0f, 6.0f), brush, 1.0f);
+        if (has_valid) {
+            const ChartAxis axis = chart_axis(max_latency * 1.1);
+            const double y_max = axis.maximum;
+            for (int i = 0; i <= 4; ++i) {
+                const float y = plot.bottom - plot_height * static_cast<float>(i) / 4.0f;
+                draw_text(target, brush, small_right,
+                          format_number(y_max * static_cast<double>(i) / 4.0, axis.decimals),
+                          D2D1::RectF(page.latency.left + 6.0f, y - 9.0f, plot.left - 10.0f, y + 9.0f),
+                          kTextMuted);
+            }
+            const std::size_t count = chart.bucket_start_utc.size();
+            for (std::size_t s = 0; s < chart.latency_series.size(); ++s) {
+                const auto& series = chart.latency_series[s];
+                const UINT32 series_color = kSeriesPalette[s % std::size(kSeriesPalette)];
+                bool have_previous = false;
+                float previous_x = 0.0f;
+                float previous_y = 0.0f;
+                for (std::size_t i = 0; i < series.average_latency_ms.size() && i < count; ++i) {
+                    const auto& value = series.average_latency_ms[i];
+                    if (!value) {
+                        have_previous = false;
+                        continue;
+                    }
+                    const float x = count > 1
+                                        ? plot.left + plot_width * static_cast<float>(i) /
+                                                          static_cast<float>(count - 1)
+                                        : (plot.left + plot.right) * 0.5f;
+                    const double clamped = std::clamp(*value, 0.0, y_max);
+                    const float y = plot.bottom -
+                                    static_cast<float>(clamped / y_max) * plot_height;
+                    if (have_previous) {
+                        brush->SetColor(color(series_color));
+                        target->DrawLine(D2D1::Point2F(previous_x, previous_y),
+                                         D2D1::Point2F(x, y), brush, 2.0f);
+                    }
+                    brush->SetColor(color(series_color));
+                    target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), 2.0f, 2.0f), brush);
+                    previous_x = x;
+                    previous_y = y;
+                    have_previous = true;
+                }
+            }
+        } else {
+            draw_text(target, brush, center_format, L"No historical latency samples in this range.",
+                      D2D1::RectF(plot.left + 12.0f, plot.top + 12.0f, plot.right - 12.0f,
+                                  plot.bottom - 12.0f),
+                      kTextSecondary);
+        }
+        if (history->from_utc && history->to_utc) {
+            for (int i = 0; i <= 4; ++i) {
+                const float fraction = static_cast<float>(i) / 4.0f;
+                const auto moment = *history->from_utc +
+                                    std::chrono::duration_cast<std::chrono::system_clock::duration>(
+                                        (*history->to_utc - *history->from_utc) * fraction);
+                const std::wstring label = format_local_short(moment);
+                if (i == 0) {
+                    draw_text(target, brush, small_left, label,
+                              D2D1::RectF(plot.left, plot.bottom + 5.0f, plot.left + 100.0f,
+                                          plot.bottom + 21.0f),
+                              kTextMuted);
+                } else if (i == 4) {
+                    draw_text(target, brush, small_right, label,
+                              D2D1::RectF(plot.right - 100.0f, plot.bottom + 5.0f, plot.right,
+                                          plot.bottom + 21.0f),
+                              kTextMuted);
+                } else {
+                    const float x = plot.left + plot_width * fraction;
+                    draw_text(target, brush, small_center, label,
+                              D2D1::RectF(x - 50.0f, plot.bottom + 5.0f, x + 50.0f, plot.bottom + 21.0f),
+                              kTextMuted);
+                }
+            }
+        }
+    }
+
+    // Packet-loss chart.
+    draw_card(target, brush, page.loss);
+    draw_text(target, brush, section_format, L"PACKET LOSS (%)",
+              D2D1::RectF(page.loss.left + 16.0f, page.loss.top + 10.0f,
+                          page.loss.right - 150.0f, page.loss.top + 26.0f),
+              kTextSecondary);
+    draw_text(target, brush, small_right, L"Overall per bucket",
+              D2D1::RectF(page.loss.right - 170.0f, page.loss.top + 10.0f,
+                          page.loss.right - 16.0f, page.loss.top + 26.0f),
+              kTextMuted);
+    if (history && !history->error.empty()) {
+        draw_text(target, brush, center_format, L"History query failed.",
+                  D2D1::RectF(page.loss_plot.left, page.loss_plot.top, page.loss_plot.right,
+                              page.loss_plot.bottom),
+                  pal().danger_text);
+    } else if (!history) {
+        draw_text(target, brush, center_format,
+                  hq.history_loading ? L"Loading packet loss..." : L"No history loaded.",
+                  D2D1::RectF(page.loss_plot.left, page.loss_plot.top, page.loss_plot.right,
+                              page.loss_plot.bottom),
+                  kTextSecondary);
+    } else {
+        const auto& plot = page.loss_plot;
+        const float plot_width = std::max(1.0f, plot.right - plot.left);
+        const float plot_height = std::max(1.0f, plot.bottom - plot.top);
+        brush->SetColor(color(kCardBgDark));
+        target->FillRoundedRectangle(D2D1::RoundedRect(plot, 6.0f, 6.0f), brush);
+        brush->SetColor(color(kGrid, 0.65f));
+        for (int i = 0; i <= 4; ++i) {
+            const float y = plot.bottom - plot_height * static_cast<float>(i) / 4.0f;
+            target->DrawLine(D2D1::Point2F(plot.left, y), D2D1::Point2F(plot.right, y), brush, 1.0f);
+            draw_text(target, brush, small_right,
+                      std::to_wstring(i * 25),
+                      D2D1::RectF(page.loss.left + 6.0f, y - 9.0f, plot.left - 10.0f, y + 9.0f),
+                      kTextMuted);
+        }
+        brush->SetColor(color(kBorder, 0.9f));
+        target->DrawRoundedRectangle(D2D1::RoundedRect(plot, 6.0f, 6.0f), brush, 1.0f);
+        const auto& chart = history->chart;
+        const std::size_t count = chart.packet_loss_percent.size();
+        bool any_attempts = false;
+        for (auto attempts : chart.attempts) {
+            if (attempts > 0) {
+                any_attempts = true;
+                break;
+            }
+        }
+        if (any_attempts && count > 0) {
+            const float slot = plot_width / static_cast<float>(count);
+            const float bar_width = std::max(1.0f, slot * 0.68f);
+            for (std::size_t i = 0; i < count; ++i) {
+                if (i >= chart.attempts.size() || chart.attempts[i] == 0) continue;
+                const double loss = std::clamp(chart.packet_loss_percent[i], 0.0, 100.0);
+                const float height = static_cast<float>(loss / 100.0) * plot_height;
+                const float x = plot.left + static_cast<float>(i) * slot + (slot - bar_width) * 0.5f;
+                const float top = plot.bottom - std::max(1.0f, height);
+                brush->SetColor(color(loss > 0.0 ? pal().danger_hover : kGreen,
+                                      loss > 0.0 ? 0.85f : 0.45f));
+                target->FillRectangle(D2D1::RectF(x, top, x + bar_width, plot.bottom), brush);
+            }
+        } else {
+            draw_text(target, brush, center_format, L"No historical probes in this range.",
+                      D2D1::RectF(plot.left + 12.0f, plot.top + 12.0f, plot.right - 12.0f,
+                                  plot.bottom - 12.0f),
+                      kTextSecondary);
+        }
+        if (history->from_utc && history->to_utc) {
+            for (int i = 0; i <= 4; ++i) {
+                const float fraction = static_cast<float>(i) / 4.0f;
+                const auto moment = *history->from_utc +
+                                    std::chrono::duration_cast<std::chrono::system_clock::duration>(
+                                        (*history->to_utc - *history->from_utc) * fraction);
+                const std::wstring label = format_local_short(moment);
+                if (i == 0) {
+                    draw_text(target, brush, small_left, label,
+                              D2D1::RectF(plot.left, plot.bottom + 5.0f, plot.left + 100.0f,
+                                          plot.bottom + 21.0f),
+                              kTextMuted);
+                } else if (i == 4) {
+                    draw_text(target, brush, small_right, label,
+                              D2D1::RectF(plot.right - 100.0f, plot.bottom + 5.0f, plot.right,
+                                          plot.bottom + 21.0f),
+                              kTextMuted);
+                } else {
+                    const float x = plot.left + plot_width * fraction;
+                    draw_text(target, brush, small_center, label,
+                              D2D1::RectF(x - 50.0f, plot.bottom + 5.0f, x + 50.0f, plot.bottom + 21.0f),
+                              kTextMuted);
+                }
+            }
+        }
+    }
+}
+
+std::wstring quality_summary_text(const HistoryQualityUiState& hq) {
+    if (!hq.quality) {
+        return hq.quality_loading ? L"Analyzing stored history..." : L"Select a period to analyze.";
+    }
+    const auto& data = *hq.quality;
+    if (!data.error.empty()) return L"Quality analysis failed: " + widen(data.error);
+    if (!data.result.has_samples) return L"No stored monitoring history with UTC timestamps.";
+    std::wstring text = L"Latest sample " +
+                        format_local_datetime(data.result.current_end_utc, false) + L" \u00B7 " +
+                        std::to_wstring(data.samples_scanned) + L" samples";
+    if (hq.quality_loading) text += L" \u00B7 refreshing...";
+    return text;
+}
+
+void draw_quality_view(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
+                       IDWriteTextFormat* section_format, IDWriteTextFormat* small_left,
+                       IDWriteTextFormat* small_right, IDWriteTextFormat* small_bold_left,
+                       IDWriteTextFormat* small_bold_right, IDWriteTextFormat* button_format,
+                       IDWriteTextFormat* wrap_format,
+                       const QualityPageLayout& page, const HistoryQualityUiState& hq,
+                       DashboardControl hot, DashboardControl pressed) {
+    const std::wstring summary = quality_summary_text(hq);
+    const UINT32 summary_color =
+        hq.quality && !hq.quality->error.empty() ? pal().danger_text : kTextSecondary;
+    draw_card(target, brush, page.toolbar);
+    draw_text(target, brush, section_format, L"INTERNET QUALITY",
+              D2D1::RectF(page.toolbar.left + 16.0f, page.toolbar.top + 9.0f,
+                          page.toolbar.right - 200.0f, page.toolbar.top + 25.0f),
+              kTextSecondary);
+    draw_text(target, brush, small_left, summary,
+              D2D1::RectF(page.toolbar.left + 16.0f, page.toolbar.top + 29.0f,
+                          page.toolbar.right - 200.0f, page.toolbar.top + 49.0f),
+              summary_color);
+    const std::array<const wchar_t*, 3> range_labels{L"24H", L"7D", L"30D"};
+    const std::array<QualityPeriodPreset, 3> ranges{
+        QualityPeriodPreset::Last24Hours, QualityPeriodPreset::Last7Days,
+        QualityPeriodPreset::Last30Days};
+    const std::array<DashboardControl, 3> range_controls{
+        DashboardControl::QualityRange24h, DashboardControl::QualityRange7d,
+        DashboardControl::QualityRange30d};
+    for (std::size_t i = 0; i < ranges.size(); ++i) {
+        draw_range_button(target, brush, button_format, page.range_buttons[i], range_labels[i],
+                          hq.quality_range == ranges[i], range_controls[i], hot, pressed);
+    }
+
+    const bool has_data = hq.quality && hq.quality->error.empty();
+    const bool ready = has_data && hq.quality->result.has_samples;
+    QualityPresentation presentation;
+    if (has_data) presentation = build_quality_presentation(hq.quality->result);
+
+    std::wstring message;
+    UINT32 message_color = kTextSecondary;
+    if (hq.quality && !hq.quality->error.empty()) {
+        message = L"Quality analysis failed: " + widen(hq.quality->error);
+        message_color = pal().danger_text;
+    } else if (!hq.quality) {
+        message = hq.quality_loading ? L"Analyzing stored history..." : L"No quality data loaded.";
+    } else if (!hq.quality->result.has_samples) {
+        message = L"No stored monitoring history with UTC timestamps was found.";
+    }
+
+    draw_card(target, brush, page.comparison);
+    draw_text(target, brush, section_format, L"CURRENT VS PREVIOUS",
+              D2D1::RectF(page.comparison.left + 16.0f, page.comparison.top + 10.0f,
+                          page.comparison.right - 16.0f, page.comparison.top + 26.0f),
+              kTextSecondary);
+    if (!ready) {
+        draw_text(target, brush, wrap_format, message,
+                  D2D1::RectF(page.comparison.left + 16.0f, page.comparison.top + 42.0f,
+                              page.comparison.right - 16.0f, page.comparison.bottom - 16.0f),
+                  message_color);
+    } else {
+        const auto& result = hq.quality->result;
+        draw_text(target, brush, small_left,
+                  L"Current: " + format_local_datetime(result.current_start_utc, false) + L" - " +
+                      format_local_datetime(result.current_end_utc, false),
+                  D2D1::RectF(page.comparison.left + 16.0f, page.comparison.top + 32.0f,
+                              page.comparison.right - 16.0f, page.comparison.top + 50.0f),
+                  kTextSecondary);
+        draw_text(target, brush, small_left,
+                  L"Previous: " + format_local_datetime(result.previous_start_utc, false) + L" - " +
+                      format_local_datetime(result.previous_end_utc, false),
+                  D2D1::RectF(page.comparison.left + 16.0f, page.comparison.top + 50.0f,
+                              page.comparison.right - 16.0f, page.comparison.top + 68.0f),
+                  kTextSecondary);
+        const float inner_left = page.comparison.left + 16.0f;
+        const float inner_right = page.comparison.right - 16.0f;
+        const float width = std::max(60.0f, inner_right - inner_left);
+        const float c1 = inner_left + width * 0.34f;
+        const float c2 = inner_left + width * 0.56f;
+        const float c3 = inner_left + width * 0.78f;
+        const float header_y = page.comparison.top + 82.0f;
+        draw_text(target, brush, small_bold_left, L"METRIC",
+                  D2D1::RectF(inner_left, header_y, c1 - 6.0f, header_y + 18.0f), kTextMuted);
+        draw_text(target, brush, small_bold_right, L"CURRENT",
+                  D2D1::RectF(c1, header_y, c2 - 6.0f, header_y + 18.0f), kTextMuted);
+        draw_text(target, brush, small_bold_right, L"PREVIOUS",
+                  D2D1::RectF(c2, header_y, c3 - 6.0f, header_y + 18.0f), kTextMuted);
+        draw_text(target, brush, small_bold_right, L"CHANGE",
+                  D2D1::RectF(c3, header_y, inner_right, header_y + 18.0f), kTextMuted);
+        brush->SetColor(color(pal().divider));
+        target->DrawLine(D2D1::Point2F(inner_left, header_y + 20.0f),
+                         D2D1::Point2F(inner_right, header_y + 20.0f), brush, 1.0f);
+        float y = header_y + 26.0f;
+        const float rows_bottom = page.comparison.bottom - 36.0f;
+        const std::size_t row_count = presentation.comparison.size();
+        const float step = row_count > 0
+                               ? std::clamp((rows_bottom - y) / static_cast<float>(row_count), 19.0f, 30.0f)
+                               : 30.0f;
+        for (const auto& row : presentation.comparison) {
+            if (y + 16.0f > rows_bottom + 2.0f) break;
+            draw_text(target, brush, small_left, widen(row.metric),
+                      D2D1::RectF(inner_left, y, c1 - 6.0f, y + 20.0f), kTextSecondary);
+            draw_text(target, brush, small_right, widen(row.current),
+                      D2D1::RectF(c1, y, c2 - 6.0f, y + 20.0f), kText);
+            draw_text(target, brush, small_right, widen(row.previous),
+                      D2D1::RectF(c2, y, c3 - 6.0f, y + 20.0f), kTextSecondary);
+            draw_text(target, brush, small_bold_right, widen(row.change),
+                      D2D1::RectF(c3, y, inner_right, y + 20.0f), kText);
+            y += step;
+        }
+        if (!presentation.recommendation.empty() &&
+            y + 14.0f < page.comparison.bottom) {
+            draw_text(target, brush, small_left,
+                      L"Coverage: " + widen(presentation.coverage_text),
+                      D2D1::RectF(inner_left, page.comparison.bottom - 26.0f, inner_right,
+                                  page.comparison.bottom - 8.0f),
+                      kTextMuted);
+        }
+    }
+
+    draw_card(target, brush, page.hourly);
+    draw_text(target, brush, section_format, L"HOURLY QUALITY (LOCAL TIME)",
+              D2D1::RectF(page.hourly.left + 16.0f, page.hourly.top + 10.0f,
+                          page.hourly.right - 130.0f, page.hourly.top + 26.0f),
+              kTextSecondary);
+    draw_text(target, brush, small_right, L"Local hour of day",
+              D2D1::RectF(page.hourly.right - 140.0f, page.hourly.top + 10.0f,
+                          page.hourly.right - 16.0f, page.hourly.top + 26.0f),
+              kTextMuted);
+    if (!ready) {
+        draw_text(target, brush, wrap_format, message,
+                  D2D1::RectF(page.hourly.left + 16.0f, page.hourly.top + 42.0f,
+                              page.hourly.right - 16.0f, page.hourly.bottom - 16.0f),
+                  message_color);
+    } else {
+        const float inner_left = page.hourly.left + 16.0f;
+        const float inner_right = page.hourly.right - 16.0f;
+        const float column_width = (inner_right - inner_left) * 0.5f;
+        const float rows_top = page.hourly.top + 38.0f;
+        const float available = std::max(12.0f * 16.0f, page.hourly.bottom - 8.0f - rows_top);
+        const float step = std::clamp(available / 12.0f, 16.0f, 25.0f);
+        for (std::size_t index = 0; index < presentation.hourly.size(); ++index) {
+            const auto& cell = presentation.hourly[index];
+            const std::size_t column = index / 12;
+            const std::size_t row = index % 12;
+            const float x0 = inner_left + static_cast<float>(column) * column_width;
+            const float x1 = x0 + column_width - 14.0f;
+            const float y = rows_top + static_cast<float>(row) * step;
+            if (y + 18.0f > page.hourly.bottom - 4.0f) break;
+            const std::wstring hour = (cell.hour < 10 ? L"0" : L"") +
+                                      std::to_wstring(cell.hour) + L":00";
+            draw_text(target, brush, small_bold_left, hour,
+                      D2D1::RectF(x0, y, x0 + 48.0f, y + 20.0f), kTextSecondary);
+            draw_text(target, brush, small_left, widen(cell.status_text),
+                      D2D1::RectF(x0 + 50.0f, y, x0 + 158.0f, y + 20.0f),
+                      quality_status_color(cell.status));
+            draw_text(target, brush, small_right,
+                      widen(cell.loss) + L" / " + widen(cell.latency) + L" ms",
+                      D2D1::RectF(x0 + 150.0f, y, x1, y + 20.0f), kTextMuted);
+        }
+    }
+
+    draw_card(target, brush, page.info);
+    draw_text(target, brush, section_format, L"RECURRING POOR PERIODS & RECOMMENDATION",
+              D2D1::RectF(page.info.left + 16.0f, page.info.top + 10.0f,
+                          page.info.right - 16.0f, page.info.top + 26.0f),
+              kTextSecondary);
+    const float info_left = page.info.left + 16.0f;
+    const float info_right = page.info.right - 16.0f;
+    if (ready) {
+        const std::wstring recurring = presentation.recurring_poor_hours.empty()
+                                           ? L"None"
+                                           : join_strings(presentation.recurring_poor_hours);
+        const std::wstring poor = presentation.poor_hours.empty()
+                                      ? L"None"
+                                      : join_strings(presentation.poor_hours);
+        draw_text(target, brush, small_bold_left, L"Recurring poor hours: " + recurring,
+                  D2D1::RectF(info_left, page.info.top + 31.0f, info_right, page.info.top + 49.0f),
+                  presentation.recurring_poor_hours.empty() ? kTextSecondary : pal().danger_text);
+        draw_text(target, brush, small_left, L"All poor hours: " + poor,
+                  D2D1::RectF(info_left, page.info.top + 49.0f, info_right, page.info.top + 67.0f),
+                  presentation.poor_hours.empty() ? kTextSecondary : kOrange);
+    }
+    const std::wstring recommendation =
+        has_data ? widen(presentation.recommendation)
+                 : (message.empty() ? std::wstring(L"Waiting for quality analysis...") : message);
+    draw_text(target, brush, wrap_format, recommendation,
+              D2D1::RectF(info_left, page.info.top + 70.0f, info_right, page.info.bottom - 8.0f),
+              (hq.quality && !hq.quality->error.empty()) ? pal().danger_text : kTextSecondary);
+}
+
+std::optional<D2D1_RECT_F> control_focus_rect(DashboardControl control, std::size_t index,
+                                               float width, float height, const DashboardModel& model,
+                                               const DashboardUiState& ui,
+                                               const HistoryQualityUiState& hq,
+                                               const TargetsUiState& targets,
+                                               const SettingsUiState& settings) {
+    const Layout layout = compute_layout(width, height, model);
+    switch (control) {
+    case DashboardControl::Start: return layout.start_button;
+    case DashboardControl::Stop: return layout.stop_button;
+    case DashboardControl::ViewLive: return layout.nav_live;
+    case DashboardControl::ViewHistory: return layout.nav_history;
+    case DashboardControl::ViewQuality: return layout.nav_quality;
+    case DashboardControl::ViewTargets: return layout.nav_targets;
+    case DashboardControl::ViewSettings: return layout.nav_settings;
+    default: break;
+    }
+    switch (hq.view) {
+    case DashboardViewMode::History: {
+        const HistoryPageLayout page = compute_history_layout(width, height);
+        if (control == DashboardControl::HistoryPrev) return page.prev_button;
+        if (control == DashboardControl::HistoryNext) return page.next_button;
+        if (control == DashboardControl::HistoryRange24h) return page.range_buttons[0];
+        if (control == DashboardControl::HistoryRange7d) return page.range_buttons[1];
+        if (control == DashboardControl::HistoryRange30d) return page.range_buttons[2];
+        if (control == DashboardControl::HistoryRangeAll) return page.range_buttons[3];
+        break;
+    }
+    case DashboardViewMode::Quality: {
+        const QualityPageLayout page = compute_quality_layout(width, height);
+        if (control == DashboardControl::QualityRange24h) return page.range_buttons[0];
+        if (control == DashboardControl::QualityRange7d) return page.range_buttons[1];
+        if (control == DashboardControl::QualityRange30d) return page.range_buttons[2];
+        break;
+    }
+    case DashboardViewMode::Targets: {
+        const TargetsPageLayout page = compute_targets_layout(width, height);
+        const std::size_t total = model.has_snapshot() ? model.snapshot().targets.size() : 0;
+        const std::size_t max_page = total == 0 ? 0 : (total - 1) / target_page_size;
+        const std::size_t page_index = std::min(targets.page, max_page);
+        const std::size_t first = page_index * target_page_size;
+        if (control == DashboardControl::TargetRow && index >= first && index < total) {
+            return target_row_rect(page, index - first);
+        }
+        if (control == DashboardControl::TargetsPrev) return page.prev_button;
+        if (control == DashboardControl::TargetsNext) return page.next_button;
+        if (control == DashboardControl::TargetsNew) return page.new_button;
+        if (control == DashboardControl::TargetFieldName) return page.name_field;
+        if (control == DashboardControl::TargetFieldAddress) return page.address_field;
+        if (control == DashboardControl::TargetEnabled) return page.enabled_box;
+        if (control == DashboardControl::TargetsDelete) return page.delete_button;
+        if (control == DashboardControl::TargetsSave) return page.save_button;
+        break;
+    }
+    case DashboardViewMode::Settings: {
+        const SettingsPageLayout page = compute_settings_layout(width, height);
+        if (control == DashboardControl::SettingsFieldInterval) return page.interval_field;
+        if (control == DashboardControl::SettingsFieldTimeout) return page.timeout_field;
+        if (control == DashboardControl::SettingsSound) return page.sound_box;
+        if (control == DashboardControl::SettingsVisual) return page.visual_box;
+        if (control == DashboardControl::SettingsThemeDark) return page.theme_dark_button;
+        if (control == DashboardControl::SettingsThemeLight) return page.theme_light_button;
+        if (control == DashboardControl::SettingsDefaults) return page.defaults_button;
+        if (control == DashboardControl::SettingsSave) return page.save_button;
+        break;
+    }
+    default:
+        break;
+    }
+    (void)settings;
+    (void)ui;
+    return std::nullopt;
+}
+
+DashboardView::~DashboardView() {
+    release();
+}
+
+HRESULT DashboardView::initialize(IDWriteFactory* factory) noexcept {
+    if (!factory) return E_INVALIDARG;
+    if (brand_format_) return S_OK;
+    release();
+
+    HRESULT hr = create_text_format(factory, 22.0f, DWRITE_FONT_WEIGHT_BOLD,
+                                    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                                    &brand_format_);
+    if (SUCCEEDED(hr)) {
+        hr = create_text_format(factory, 20.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                                &status_value_format_);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = create_text_format(factory, 24.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                                &kpi_value_format_);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = create_text_format(factory, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                                &kpi_label_format_);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = create_text_format(factory, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                                &section_format_);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = create_text_format(factory, 13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                                &body_bold_format_);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = create_text_format(factory, 11.5f, DWRITE_FONT_WEIGHT_REGULAR,
+                                DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                                &small_left_format_);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = create_text_format(factory, 11.5f, DWRITE_FONT_WEIGHT_REGULAR,
+                                DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                                &small_wrap_left_format_, DWRITE_WORD_WRAPPING_WRAP);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = create_text_format(factory, 11.5f, DWRITE_FONT_WEIGHT_REGULAR,
+                                DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                                &small_right_format_);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = create_text_format(factory, 11.5f, DWRITE_FONT_WEIGHT_REGULAR,
+                                DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                                &small_center_format_);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = create_text_format(factory, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                                &small_bold_left_format_);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = create_text_format(factory, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                                &small_bold_right_format_);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = create_text_format(factory, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                                &button_format_);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = create_text_format(factory, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                                &pill_format_);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = create_text_format(factory, 12.5f, DWRITE_FONT_WEIGHT_REGULAR,
+                                DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                                &center_format_);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = create_text_format(factory, 12.5f, DWRITE_FONT_WEIGHT_REGULAR,
+                                DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                                &input_format_);
+    }
+    if (FAILED(hr)) release();
+    return hr;
+}
+
+void DashboardView::release() noexcept {
+    safe_release(input_format_);
+    safe_release(center_format_);
+    safe_release(pill_format_);
+    safe_release(button_format_);
+    safe_release(small_bold_right_format_);
+    safe_release(small_bold_left_format_);
+    safe_release(small_center_format_);
+    safe_release(small_right_format_);
+    safe_release(small_wrap_left_format_);
+    safe_release(small_left_format_);
+    safe_release(body_bold_format_);
+    safe_release(section_format_);
+    safe_release(kpi_label_format_);
+    safe_release(kpi_value_format_);
+    safe_release(status_value_format_);
+    safe_release(brand_format_);
+}
+
+HRESULT DashboardView::render(GraphicsResources& graphics, const DashboardModel& model,
+                              const AlertDiagnosticsModel& alerts, const DashboardUiState& ui,
+                              const HistoryQualityUiState& history_quality,
+                              const TargetsUiState& targets, const SettingsUiState& settings,
+                              DashboardControl hot, DashboardControl pressed,
+                              DashboardControl focused, std::size_t focused_index) noexcept {
+    ID2D1HwndRenderTarget* target = graphics.target();
+    if (!target) return E_UNEXPECTED;
+    if (!brand_format_ || !status_value_format_ || !kpi_value_format_ || !kpi_label_format_ ||
+        !section_format_ || !body_bold_format_ || !small_left_format_ || !small_wrap_left_format_ ||
+        !small_right_format_ || !small_center_format_ || !small_bold_left_format_ ||
+        !small_bold_right_format_ || !button_format_ || !pill_format_ || !center_format_ ||
+        !input_format_) {
+        return E_UNEXPECTED;
+    }
+
+    g_active_palette = history_quality.theme == GuiTheme::Light ? &light_palette() : &dark_palette();
+    g_hover_blend = clamp01(ui.hover_blend);
+
+    target->BeginDraw();
+    HRESULT draw_result = S_OK;
+    try {
+        target->SetTransform(D2D1::Matrix3x2F::Identity());
+        target->Clear(color(pal().bg));
+        BrushGuard guard;
+        draw_result = target->CreateSolidColorBrush(color(pal().text), &guard.brush);
+        if (SUCCEEDED(draw_result) && guard.brush) {
+            ID2D1RenderTarget* rt = target;
+            ID2D1SolidColorBrush* br = guard.brush;
+            const D2D1_SIZE_F size = rt->GetSize();
+            const float width = size.width;
+            const float height = size.height;
+            const Layout layout = compute_layout(width, height, model);
+            const DashboardViewMode view = history_quality.view;
+
+            // ---- Header band: brand identity, monitoring state, navigation ----
+            br->SetColor(color(pal().header));
+            rt->FillRectangle(D2D1::RectF(0.0f, 0.0f, width, kStatusTop), br);
+            br->SetColor(color(pal().divider));
+            rt->DrawLine(D2D1::Point2F(0.0f, kStatusTop), D2D1::Point2F(width, kStatusTop), br, 1.0f);
+
+            br->SetColor(color(pal().accent));
+            rt->FillRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(kMargin, 14.0f, kMargin + 4.0f, 47.0f), 2.0f, 2.0f), br);
+
+            draw_text(rt, br, brand_format_, L"MOBIN NETWORK MONITOR", layout.title, pal().text);
+            const wchar_t* subtitle = L"Live Network Dashboard";
+            if (view == DashboardViewMode::History) subtitle = L"History & Trends";
+            if (view == DashboardViewMode::Quality) subtitle = L"Internet Quality";
+            if (view == DashboardViewMode::Targets) subtitle = L"Target Management";
+            if (view == DashboardViewMode::Settings) subtitle = L"Settings";
+            draw_text(rt, br, small_left_format_, subtitle,
+                      D2D1::RectF(kMargin + 14.0f, 36.0f, layout.state_pill.left - 10.0f, 56.0f),
+                      pal().text_secondary);
+
+            const LiveState header_state = live_state(model, ui);
+            const D2D1_RECT_F pill_rect =
+                D2D1::RectF(layout.state_pill.left, 15.0f, layout.state_pill.right, 39.0f);
+            draw_pill(rt, br, pill_format_, pill_rect, live_state_short_text(header_state),
+                      live_state_color(header_state));
+
+            draw_nav_item(rt, br, button_format_, layout.nav_live, L"Live",
+                          view == DashboardViewMode::Live, hot == DashboardControl::ViewLive,
+                          pressed == DashboardControl::ViewLive);
+            draw_nav_item(rt, br, button_format_, layout.nav_history, L"History",
+                          view == DashboardViewMode::History, hot == DashboardControl::ViewHistory,
+                          pressed == DashboardControl::ViewHistory);
+            draw_nav_item(rt, br, button_format_, layout.nav_quality, L"Quality",
+                          view == DashboardViewMode::Quality, hot == DashboardControl::ViewQuality,
+                          pressed == DashboardControl::ViewQuality);
+            draw_nav_item(rt, br, button_format_, layout.nav_targets, L"Targets",
+                          view == DashboardViewMode::Targets, hot == DashboardControl::ViewTargets,
+                          pressed == DashboardControl::ViewTargets);
+            draw_nav_item(rt, br, button_format_, layout.nav_settings, L"Settings",
+                          view == DashboardViewMode::Settings, hot == DashboardControl::ViewSettings,
+                          pressed == DashboardControl::ViewSettings);
+
+            draw_button(rt, br, button_format_, layout.start_button, L"Start", can_start(model, ui),
+                        hot == DashboardControl::Start, pressed == DashboardControl::Start,
+                        pal().accent, pal().accent_hover, pal().accent_pressed);
+            draw_button(rt, br, button_format_, layout.stop_button, L"Stop", can_stop(model, ui),
+                        hot == DashboardControl::Stop, pressed == DashboardControl::Stop,
+                        pal().danger, pal().danger_hover, pal().danger_pressed);
+
+            // ---- Content: view transition offset and fade ----
+            const float slide = std::clamp(ui.view_slide, -24.0f, 24.0f);
+            rt->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, slide));
+            if (view == DashboardViewMode::Live) {
+                draw_kpi_strip(rt, br, kpi_label_format_, kpi_value_format_, small_right_format_, layout,
+                               model, ui);
+                draw_banner(rt, br, small_left_format_, layout, model, ui);
+                draw_targets(rt, br, section_format_, small_left_format_, small_right_format_,
+                             small_bold_left_format_, small_bold_right_format_, layout, model);
+                draw_chart(rt, br, section_format_, small_left_format_, small_right_format_,
+                           center_format_, layout, model);
+                draw_alerts(rt, br, section_format_, small_left_format_, small_right_format_,
+                            small_bold_left_format_, small_wrap_left_format_, layout, alerts);
+                draw_diagnostics(rt, br, section_format_, small_left_format_, small_right_format_,
+                                 small_bold_left_format_, small_wrap_left_format_, layout, alerts);
+            } else if (view == DashboardViewMode::History) {
+                const HistoryPageLayout page = compute_history_layout(width, height);
+                draw_history_view(rt, br, section_format_, small_left_format_, small_right_format_,
+                                  small_center_format_, small_bold_left_format_, button_format_,
+                                  center_format_, small_wrap_left_format_, page, history_quality,
+                                  hot, pressed);
+            } else if (view == DashboardViewMode::Quality) {
+                const QualityPageLayout page = compute_quality_layout(width, height);
+                draw_quality_view(rt, br, section_format_, small_left_format_, small_right_format_,
+                                  small_bold_left_format_, small_bold_right_format_, button_format_,
+                                  small_wrap_left_format_, page, history_quality, hot, pressed);
+            } else if (view == DashboardViewMode::Targets) {
+                const TargetsPageLayout page = compute_targets_layout(width, height);
+                draw_targets_view(rt, br, section_format_, small_left_format_, small_right_format_,
+                                  small_bold_left_format_, small_bold_right_format_, button_format_,
+                                  small_wrap_left_format_, input_format_, page, model, ui, targets,
+                                  hot, pressed);
+            } else {
+                const SettingsPageLayout page = compute_settings_layout(width, height);
+                draw_settings_view(rt, br, section_format_, small_left_format_,
+                                   small_bold_left_format_, button_format_, small_wrap_left_format_,
+                                   input_format_, page, ui, settings, hot, pressed);
+            }
+            rt->SetTransform(D2D1::Matrix3x2F::Identity());
+
+            if (focused != DashboardControl::None) {
+                const auto rect = control_focus_rect(focused, focused_index, width, height, model, ui,
+                                                     history_quality, targets, settings);
+                if (rect) {
+                    const D2D1_RECT_F shifted =
+                        D2D1::RectF(rect->left, rect->top + slide, rect->right, rect->bottom + slide);
+                    draw_focus_ring(rt, br, shifted);
+                }
+            }
+
+            const float fade = clamp01(ui.view_fade);
+            if (fade < 0.999f) {
+                br->SetColor(color(pal().bg, 1.0f - fade));
+                rt->FillRectangle(D2D1::RectF(0.0f, kStatusTop + 1.0f, width, height), br);
+            }
+        }
+    } catch (...) {
+        draw_result = E_OUTOFMEMORY;
+    }
+    const HRESULT end_result = target->EndDraw();
+    if (SUCCEEDED(end_result) && FAILED(draw_result)) return draw_result;
+    return end_result;
+}
+
+DashboardHit DashboardView::hit_test(float x_dip, float y_dip, float width_dip, float height_dip,
+                                     const DashboardModel& model, const DashboardUiState& ui,
+                                     const HistoryQualityUiState& history_quality,
+                                     const TargetsUiState& targets,
+                                     const SettingsUiState& settings) const noexcept {
+    const Layout layout = compute_layout(width_dip, height_dip, model);
+    auto inside = [&](const D2D1_RECT_F& rect) {
+        return x_dip >= rect.left && x_dip <= rect.right && y_dip >= rect.top && y_dip <= rect.bottom;
+    };
+    auto hit = [](DashboardControl control, std::size_t index = 0) {
+        return DashboardHit{control, index};
+    };
+    if (inside(layout.nav_live)) return hit(DashboardControl::ViewLive);
+    if (inside(layout.nav_history)) return hit(DashboardControl::ViewHistory);
+    if (inside(layout.nav_quality)) return hit(DashboardControl::ViewQuality);
+    if (inside(layout.nav_targets)) return hit(DashboardControl::ViewTargets);
+    if (inside(layout.nav_settings)) return hit(DashboardControl::ViewSettings);
+    if (inside(layout.start_button) && can_start(model, ui)) return hit(DashboardControl::Start);
+    if (inside(layout.stop_button) && can_stop(model, ui)) return hit(DashboardControl::Stop);
+    if (history_quality.view == DashboardViewMode::History) {
+        const HistoryPageLayout page = compute_history_layout(width_dip, height_dip);
+        const auto& current = history_quality.history;
+        const bool prev_enabled = current && !history_quality.history_loading &&
+                                  current->session_offset > 0;
+        const bool next_enabled = current && !history_quality.history_loading &&
+                                  current->sessions_has_more;
+        if (prev_enabled && inside(page.prev_button)) return hit(DashboardControl::HistoryPrev);
+        if (next_enabled && inside(page.next_button)) return hit(DashboardControl::HistoryNext);
+        const std::array<DashboardControl, 4> range_controls{
+            DashboardControl::HistoryRange24h, DashboardControl::HistoryRange7d,
+            DashboardControl::HistoryRange30d, DashboardControl::HistoryRangeAll};
+        for (std::size_t i = 0; i < range_controls.size(); ++i) {
+            if (inside(page.range_buttons[i])) return hit(range_controls[i]);
+        }
+    } else if (history_quality.view == DashboardViewMode::Quality) {
+        const QualityPageLayout page = compute_quality_layout(width_dip, height_dip);
+        const std::array<DashboardControl, 3> range_controls{
+            DashboardControl::QualityRange24h, DashboardControl::QualityRange7d,
+            DashboardControl::QualityRange30d};
+        for (std::size_t i = 0; i < range_controls.size(); ++i) {
+            if (inside(page.range_buttons[i])) return hit(range_controls[i]);
+        }
+    } else if (history_quality.view == DashboardViewMode::Targets) {
+        const TargetsPageLayout page = compute_targets_layout(width_dip, height_dip);
+        const bool editable = targets_are_editable(ui, targets);
+        const std::size_t total = model.has_snapshot() ? model.snapshot().targets.size() : 0;
+        const std::size_t max_page = total == 0 ? 0 : (total - 1) / target_page_size;
+        const std::size_t page_index = std::min(targets.page, max_page);
+        const std::size_t first = page_index * target_page_size;
+        const std::size_t visible = first < total ? std::min(target_page_size, total - first) : 0;
+        for (std::size_t row = 0; row < visible; ++row) {
+            if (inside(target_row_rect(page, row))) return hit(DashboardControl::TargetRow, first + row);
+        }
+        if (page_index > 0 && inside(page.prev_button)) return hit(DashboardControl::TargetsPrev);
+        if (page_index < max_page && inside(page.next_button)) return hit(DashboardControl::TargetsNext);
+        if (!editable) return DashboardHit{};
+        if (inside(page.new_button)) return hit(DashboardControl::TargetsNew);
+        if (inside(page.name_field)) return hit(DashboardControl::TargetFieldName);
+        if (inside(page.address_field)) return hit(DashboardControl::TargetFieldAddress);
+        if (inside(page.enabled_box)) return hit(DashboardControl::TargetEnabled);
+        if (!targets.edit_id.empty() && inside(page.delete_button)) return hit(DashboardControl::TargetsDelete);
+        if (inside(page.save_button)) return hit(DashboardControl::TargetsSave);
+    } else if (history_quality.view == DashboardViewMode::Settings) {
+        const SettingsPageLayout page = compute_settings_layout(width_dip, height_dip);
+        if (!settings_are_editable(ui, settings)) return DashboardHit{};
+        if (inside(page.interval_field)) return hit(DashboardControl::SettingsFieldInterval);
+        if (inside(page.timeout_field)) return hit(DashboardControl::SettingsFieldTimeout);
+        if (inside(page.sound_box)) return hit(DashboardControl::SettingsSound);
+        if (inside(page.visual_box)) return hit(DashboardControl::SettingsVisual);
+        if (inside(page.theme_dark_button)) return hit(DashboardControl::SettingsThemeDark);
+        if (inside(page.theme_light_button)) return hit(DashboardControl::SettingsThemeLight);
+        if (inside(page.defaults_button)) return hit(DashboardControl::SettingsDefaults);
+        if (inside(page.save_button)) return hit(DashboardControl::SettingsSave);
+    }
+    return DashboardHit{};
+}
+
+std::vector<DashboardHit> DashboardView::focusable_controls(
+    float width_dip, float height_dip, const DashboardModel& model, const DashboardUiState& ui,
+    const HistoryQualityUiState& history_quality, const TargetsUiState& targets,
+    const SettingsUiState& settings) const {
+    (void)width_dip;
+    (void)height_dip;
+    std::vector<DashboardHit> controls;
+    auto add = [&](DashboardControl control, std::size_t index = 0) {
+        controls.push_back(DashboardHit{control, index});
+    };
+    if (can_start(model, ui)) add(DashboardControl::Start);
+    if (can_stop(model, ui)) add(DashboardControl::Stop);
+    add(DashboardControl::ViewLive);
+    add(DashboardControl::ViewHistory);
+    add(DashboardControl::ViewQuality);
+    add(DashboardControl::ViewTargets);
+    add(DashboardControl::ViewSettings);
+    if (history_quality.view == DashboardViewMode::History) {
+        add(DashboardControl::HistoryRange24h);
+        add(DashboardControl::HistoryRange7d);
+        add(DashboardControl::HistoryRange30d);
+        add(DashboardControl::HistoryRangeAll);
+        const auto& current = history_quality.history;
+        if (current && !history_quality.history_loading && current->session_offset > 0) {
+            add(DashboardControl::HistoryPrev);
+        }
+        if (current && !history_quality.history_loading && current->sessions_has_more) {
+            add(DashboardControl::HistoryNext);
+        }
+    } else if (history_quality.view == DashboardViewMode::Quality) {
+        add(DashboardControl::QualityRange24h);
+        add(DashboardControl::QualityRange7d);
+        add(DashboardControl::QualityRange30d);
+    } else if (history_quality.view == DashboardViewMode::Targets) {
+        const bool editable = targets_are_editable(ui, targets);
+        const std::size_t total = model.has_snapshot() ? model.snapshot().targets.size() : 0;
+        const std::size_t max_page = total == 0 ? 0 : (total - 1) / target_page_size;
+        const std::size_t page_index = std::min(targets.page, max_page);
+        const std::size_t first = page_index * target_page_size;
+        const std::size_t visible = first < total ? std::min(target_page_size, total - first) : 0;
+        if (editable) add(DashboardControl::TargetsNew);
+        for (std::size_t row = 0; row < visible; ++row) {
+            add(DashboardControl::TargetRow, first + row);
+        }
+        if (page_index > 0) add(DashboardControl::TargetsPrev);
+        if (page_index < max_page) add(DashboardControl::TargetsNext);
+        if (editable) {
+            add(DashboardControl::TargetFieldName);
+            add(DashboardControl::TargetFieldAddress);
+            add(DashboardControl::TargetEnabled);
+            if (!targets.edit_id.empty()) add(DashboardControl::TargetsDelete);
+            add(DashboardControl::TargetsSave);
+        }
+    } else if (history_quality.view == DashboardViewMode::Settings) {
+        if (settings_are_editable(ui, settings)) {
+            add(DashboardControl::SettingsFieldInterval);
+            add(DashboardControl::SettingsFieldTimeout);
+            add(DashboardControl::SettingsSound);
+            add(DashboardControl::SettingsVisual);
+            add(DashboardControl::SettingsThemeDark);
+            add(DashboardControl::SettingsThemeLight);
+            add(DashboardControl::SettingsDefaults);
+            add(DashboardControl::SettingsSave);
+        }
+    }
+    return controls;
+}
+}  // namespace mnm::ui::win32

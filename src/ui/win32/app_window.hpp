@@ -1,0 +1,111 @@
+#pragma once
+
+#include "dashboard_view.hpp"
+#include "monitoring_host.hpp"
+
+#include "mnm/app/history_quality_controller.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+
+namespace mnm::ui::win32 {
+// Main dashboard window. The UI thread only paints immutable snapshots and
+// posts asynchronous commands; MonitoringSession, SQLite, settings persistence
+// and mailbox draining run on background threads owned by MonitoringHost.
+class AppWindow final {
+public:
+    AppWindow() = default;
+    ~AppWindow();
+    AppWindow(const AppWindow&) = delete;
+    AppWindow& operator=(const AppWindow&) = delete;
+
+    // Initializes graphics/window resources, starts the background session
+    // host, and shows the main window. On failure releases resources, fills
+    // error with a user-readable message, and returns false.
+    bool create(HINSTANCE instance, int show_command, std::wstring& error);
+    // Runs the standard message loop and returns the process exit code.
+    int run_message_loop() noexcept;
+
+private:
+    static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+    LRESULT handle_message(UINT message, WPARAM wparam, LPARAM lparam);
+    void on_paint() noexcept;
+    void on_dpi_changed(UINT new_dpi, const RECT& suggested) noexcept;
+    void on_snapshot_message();
+    void on_host_status_message();
+    void on_history_quality_message();
+    void on_host_operation_message();
+    void on_char(WPARAM wparam);
+    void on_key_down(WPARAM wparam);
+    void on_timer(WPARAM wparam);
+    void on_shutdown_done();
+    void on_mouse_move(LPARAM lparam);
+    void on_left_button_down(LPARAM lparam);
+    void on_left_button_up(LPARAM lparam);
+    [[nodiscard]] DashboardHit control_at(LPARAM lparam) const noexcept;
+    void update_hover(DashboardControl control);
+    void activate_control(DashboardControl control, std::size_t index);
+    void request_start_stop(bool start);
+    void request_history(std::size_t offset);
+    void request_quality();
+    void leave_history_quality_views();
+    void select_target(std::size_t index);
+    void reset_target_form();
+    [[nodiscard]] bool targets_mutable() const noexcept;
+    [[nodiscard]] bool settings_mutable() const noexcept;
+    void send_target_save();
+    void send_target_delete();
+    void send_settings_save();
+    void apply_settings_to_ui(const GuiSettings& settings);
+    // Lightweight presentation transitions (view switch fade/slide, state
+    // change pulse, hover blend). The timer only runs while values move.
+    void trigger_view_transition(int direction);
+    void update_live_state_pulse();
+    [[nodiscard]] int live_state_key() const noexcept;
+    void start_animation_timer();
+    void stop_animation_timer();
+    void tick_animation();
+    // Keyboard focus navigation over the currently enabled controls.
+    void move_focus(bool reverse);
+    void validate_focus();
+    void client_size_dip(float& width_dip, float& height_dip) const noexcept;
+
+    HINSTANCE instance_ = nullptr;
+    HWND hwnd_ = nullptr;
+    UINT dpi_ = 96;
+    GraphicsResources graphics_;
+    DashboardView view_;
+    DashboardModel model_;
+    AlertDiagnosticsModel alerts_model_;
+    DashboardUiState ui_state_;
+    HistoryQualityUiState history_quality_;
+    TargetsUiState targets_state_;
+    SettingsUiState settings_state_;
+    GuiSettings applied_settings_;
+    GuiSettings pending_settings_;
+    std::filesystem::path database_path_;
+    std::filesystem::path settings_path_;
+    std::unique_ptr<MonitoringHost> host_;
+    std::unique_ptr<HistoryQualityController> history_controller_;
+    std::uint64_t history_generation_ = 0;
+    std::uint64_t quality_generation_ = 0;
+    std::uint64_t active_operation_id_ = 0;
+    DashboardControl hot_control_ = DashboardControl::None;
+    DashboardControl pressed_control_ = DashboardControl::None;
+    std::size_t pressed_index_ = 0;
+    DashboardControl focused_control_ = DashboardControl::None;
+    std::size_t focused_index_ = 0;
+    int last_live_state_ = -1;
+    bool animations_enabled_ = true;
+    bool animation_timer_active_ = false;
+    std::uint64_t last_animation_tick_ = 0;
+    bool tracking_mouse_ = false;
+    bool class_registered_ = false;
+    bool graphics_error_reported_ = false;
+    bool closing_ = false;
+    bool shutdown_done_ = false;
+};
+}  // namespace mnm::ui::win32
