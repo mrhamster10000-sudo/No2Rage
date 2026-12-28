@@ -17,7 +17,6 @@ namespace {
 constexpr wchar_t kWindowClassName[] = L"MobinNetworkMonitorGuiWindow";
 constexpr wchar_t kWindowTitle[] = L"MOBIN Network Monitor";
 constexpr wchar_t kErrorTitle[] = L"MOBIN Network Monitor";
-constexpr wchar_t kPortableMarker[] = L"portable.marker";
 constexpr UINT kDefaultClientWidthDip = 1320;
 constexpr UINT kDefaultClientHeightDip = 640;
 constexpr UINT kMinimumWidthDip = 1040;
@@ -46,11 +45,11 @@ std::filesystem::path executable_directory() {
     return std::filesystem::path(buffer).parent_path();
 }
 
-std::filesystem::path current_directory() {
-    const DWORD needed = GetCurrentDirectoryW(0, nullptr);
+std::filesystem::path local_app_data_directory() {
+    const DWORD needed = GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0);
     if (needed == 0) return {};
     std::wstring buffer(needed, L'\0');
-    const DWORD written = GetCurrentDirectoryW(needed, buffer.data());
+    const DWORD written = GetEnvironmentVariableW(L"LOCALAPPDATA", buffer.data(), needed);
     if (written == 0 || written >= needed) return {};
     buffer.resize(written);
     return std::filesystem::path(buffer);
@@ -229,15 +228,13 @@ bool AppWindow::create(HINSTANCE instance, int show_command, std::wstring& error
         ui_state_.hover_blend = 1.0f;
     }
 
-    // Deterministic data directory: packaged builds carry a portable.marker
-    // next to the executable and keep data/ beside it regardless of the
-    // working directory; development builds keep <cwd>/data.
+    // Standalone layout: always store data beside the executable, independent
+    // of the working directory and without any marker file. If that location
+    // is not writable, use LocalAppData and tell the user explicitly.
     const std::filesystem::path exe_dir = executable_directory();
-    std::error_code marker_ec;
-    const bool portable_layout = !exe_dir.empty() &&
-                                 std::filesystem::exists(exe_dir / kPortableMarker, marker_ec);
-    const std::filesystem::path data_dir =
-        resolve_gui_data_directory(exe_dir, current_directory(), portable_layout);
+    const GuiDataDirectory data_directory =
+        resolve_standalone_gui_data_directory(exe_dir, local_app_data_directory());
+    const std::filesystem::path& data_dir = data_directory.path;
     database_path_ = data_dir / L"mnm.db";
     settings_path_ = data_dir / L"gui-settings.cfg";
 
@@ -257,7 +254,25 @@ bool AppWindow::create(HINSTANCE instance, int show_command, std::wstring& error
     } else if (loaded_settings.exists) {
         settings_state_.file_notice = "Loaded from data/gui-settings.cfg.";
     } else {
-        settings_state_.file_notice = "Safe defaults loaded; file is created on Save Settings.";
+        std::string initial_save_error;
+        if (save_gui_settings(settings_path_, loaded_settings.settings, initial_save_error)) {
+            settings_state_.file_notice = "Created data/gui-settings.cfg with safe defaults.";
+        } else {
+            settings_state_.file_warning = true;
+            settings_state_.file_notice =
+                "Safe defaults loaded, but the settings file could not be created: " + initial_save_error;
+        }
+    }
+    if (data_directory.fallback_used) {
+        settings_state_.file_warning = true;
+        if (!settings_state_.file_notice.empty()) {
+            settings_state_.file_notice += " ";
+        }
+        settings_state_.file_notice = data_directory.warning + " " + settings_state_.file_notice;
+        ui_state_.host_message = data_directory.warning;
+        SetWindowTextW(hwnd_, L"MOBIN Network Monitor (Fallback data folder)");
+        MessageBoxW(hwnd_, widen_utf8(data_directory.warning).c_str(), kErrorTitle,
+                    MB_OK | MB_ICONWARNING);
     }
 
     host_ = std::make_unique<MonitoringHost>(hwnd_, kMessageSnapshot, kMessageHostStatus,

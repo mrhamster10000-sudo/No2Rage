@@ -87,4 +87,14 @@ if(WIN32 AND MSVC)
         COMMENT "Packaging portable Windows x64 Release ZIP (dist/)"
         VERBATIM
     )
+
+    # Build the standalone single-EXE Windows x64 GUI distribution:
+    #   cmake --build build --config Release --target standalone_exe
+    add_custom_target(standalone_exe
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_SOURCE_DIR}/dist"
+        COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:mnm_gui_app>" "${CMAKE_CURRENT_SOURCE_DIR}/dist/MOBIN-Network-Monitor.exe"
+        DEPENDS mnm_gui_app
+        COMMENT "Staging standalone Windows x64 GUI (dist/MOBIN-Network-Monitor.exe)"
+        VERBATIM
+    )
 endif()

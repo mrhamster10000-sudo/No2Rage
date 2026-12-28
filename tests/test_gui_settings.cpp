@@ -221,6 +221,28 @@ void test_data_directory_resolution() {
           "development layout did not resolve under the working directory");
 }
 
+void test_standalone_data_directory_resolution() {
+    Scratch scratch;
+    const fs::path exe = scratch.dir / "app";
+    fs::create_directory(exe);
+    const fs::path local = scratch.dir / "local";
+    const GuiDataDirectory beside = resolve_standalone_gui_data_directory(exe, local);
+    check(!beside.fallback_used && beside.warning.empty(), "writable exe directory fell back");
+    check(beside.path == exe / "data", "standalone layout did not resolve beside the executable");
+    check(fs::is_directory(beside.path), "standalone data directory was not created");
+
+    // A regular file where the executable folder would be makes <exe>/data
+    // impossible to create, forcing the per-user fallback deterministically.
+    const fs::path blocked = scratch.dir / "blocked";
+    write_bytes(blocked, "not a directory");
+    const GuiDataDirectory fallback = resolve_standalone_gui_data_directory(blocked, local);
+    check(fallback.fallback_used && !fallback.warning.empty(), "unwritable exe directory did not warn");
+    check(fallback.path == local / "MOBIN Network Monitor" / "data",
+          "fallback did not resolve under LocalAppData");
+    check(fs::is_directory(fallback.path), "fallback data directory was not created");
+    check(read_bytes(blocked) == "not a directory", "fallback modified existing data");
+}
+
 void test_invalid_files_are_rejected_without_modification() {
     Scratch scratch;
     const std::string valid =
@@ -621,6 +643,7 @@ int main() {
         test_missing_load_and_roundtrip();
         test_legacy_v1_migration_load_only();
         test_data_directory_resolution();
+        test_standalone_data_directory_resolution();
         test_invalid_files_are_rejected_without_modification();
         test_storage_duplicate_and_timeout_constraints();
         test_session_apply_settings_while_running();

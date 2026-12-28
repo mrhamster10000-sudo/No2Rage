@@ -53,10 +53,25 @@ struct GuiSettingsLoadResult {
 [[nodiscard]] bool save_gui_settings(const std::filesystem::path& file, const GuiSettings& settings,
                                      std::string& error);
 
-// Deterministic GUI data directory. A packaged (portable) build stores its
-// database and settings next to the executable regardless of the working
-// directory; development runs keep the historical working-directory layout.
+// Deterministic GUI data directory used by legacy portable-marker runs.
 [[nodiscard]] std::filesystem::path resolve_gui_data_directory(
     const std::filesystem::path& executable_directory,
     const std::filesystem::path& working_directory, bool portable_layout);
+
+struct GuiDataDirectory {
+    std::filesystem::path path;
+    bool fallback_used = false;
+    // Non-empty when the executable directory could not be used. The message
+    // names both locations and confirms existing files were left untouched.
+    std::string warning;
+};
+
+// Standalone GUI layout: always prefers <executable_directory>/data and never
+// depends on the working directory or a marker file. If that directory cannot
+// be created or written, falls back to
+// <local_app_data_directory>/MOBIN Network Monitor/data. The fallback creates
+// only its own directory; it never deletes, moves or overwrites existing data.
+[[nodiscard]] GuiDataDirectory resolve_standalone_gui_data_directory(
+    const std::filesystem::path& executable_directory,
+    const std::filesystem::path& local_app_data_directory);
 }  // namespace mnm

@@ -303,4 +303,83 @@ std::filesystem::path resolve_gui_data_directory(const std::filesystem::path& ex
                                                  bool portable_layout) {
     return (portable_layout ? executable_directory : working_directory) / "data";
 }
+
+namespace {
+std::string utf8_path(const std::filesystem::path& path) {
+    const std::u8string text = path.u8string();
+    return std::string(reinterpret_cast<const char*>(text.data()), text.size());
+}
+
+bool ensure_writable_directory(const std::filesystem::path& directory) {
+    if (directory.empty()) return false;
+    std::error_code ec;
+    std::filesystem::create_directories(directory, ec);
+    if (ec || !std::filesystem::is_directory(directory, ec) || ec) return false;
+#ifdef _WIN32
+    for (unsigned attempt = 0; attempt < 16; ++attempt) {
+        const std::wstring name =
+            L".mobin-write-probe-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+            std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(attempt);
+        const std::filesystem::path probe = directory / name;
+        const HANDLE handle = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                          FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+        if (handle != INVALID_HANDLE_VALUE) {
+            CloseHandle(handle);
+            return true;
+        }
+        const DWORD code = GetLastError();
+        if (code != ERROR_FILE_EXISTS && code != ERROR_ALREADY_EXISTS) return false;
+    }
+    return false;
+#else
+    for (unsigned attempt = 0; attempt < 16; ++attempt) {
+        const std::filesystem::path probe =
+            directory / (".mobin-write-probe-" + std::to_string(attempt) + ".tmp");
+        std::ofstream out(probe, std::ios::binary | std::ios::trunc);
+        if (out) {
+            out.put('\0');
+            out.flush();
+            const bool ok = static_cast<bool>(out);
+            out.close();
+            std::error_code ignored;
+            std::filesystem::remove(probe, ignored);
+            if (ok) return true;
+        }
+    }
+    return false;
+#endif
+}
+}  // namespace
+
+GuiDataDirectory resolve_standalone_gui_data_directory(
+    const std::filesystem::path& executable_directory,
+    const std::filesystem::path& local_app_data_directory) {
+    GuiDataDirectory result;
+    if (!executable_directory.empty()) {
+        const std::filesystem::path beside_executable = executable_directory / "data";
+        if (ensure_writable_directory(beside_executable)) {
+            result.path = beside_executable;
+            return result;
+        }
+    }
+
+    std::filesystem::path fallback_root = local_app_data_directory;
+    if (fallback_root.empty()) {
+        std::error_code ec;
+        fallback_root = std::filesystem::temp_directory_path(ec);
+        if (ec) fallback_root = std::filesystem::path(L".");
+    }
+    result.path = fallback_root / L"MOBIN Network Monitor" / "data";
+    result.fallback_used = true;
+    const std::filesystem::path preferred =
+        executable_directory.empty() ? std::filesystem::path(L"<executable folder>") / "data"
+                                     : executable_directory / "data";
+    result.warning =
+        "Cannot write to the data folder next to the executable (" + utf8_path(preferred) +
+        "). Using a per-user fallback folder instead: " + utf8_path(result.path) +
+        ". Existing files next to the executable were not changed.";
+    // Best-effort creation; MonitoringHost reports a clear error if this also fails.
+    ensure_writable_directory(result.path);
+    return result;
+}
 }  // namespace mnm
