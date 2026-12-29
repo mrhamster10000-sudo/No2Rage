@@ -462,7 +462,9 @@ compile_commands.json
 *.swp
 .DS_Store
 Thumbs.db
-# Credentials and local environment files
+# Obsidian settings and workspace
+.obsidian/
+
 .env
 .env.*
 *.pem

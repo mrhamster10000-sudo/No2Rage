@@ -10,7 +10,7 @@ cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-This generator is multi-configuration: select Debug/Release at build and test time, not with `CMAKE_BUILD_TYPE`. CTest runs twenty-one offline suites covering Windows ICMP, storage, integration, monitoring, statistics, live display formatting, runner, targets, probes, version, arguments, logging, GUI settings, and the GUI's UI-neutral models and background history/quality controller. Assertions remain active in Release. A missing test binary usually means that configuration has not been built; if no tests appear, configure with `-DBUILD_TESTING=ON`.
+This generator is multi-configuration: select Debug/Release at build and test time, not with `CMAKE_BUILD_TYPE`. CTest runs twenty-eight offline suites covering Windows ICMP, storage, integration, monitoring, statistics, live display formatting, runner, targets, probes, version, arguments, logging, GUI settings, the GUI's UI-neutral models and background history/quality controller, connection-information/flag handling, and the DNS catalog/manager/controller (with mocked adapter operations and no real DNS changes). Assertions remain active in Release. A missing test binary usually means that configuration has not been built; if no tests appear, configure with `-DBUILD_TESTING=ON`.
 
 ## Run from the repository root
 
@@ -25,7 +25,7 @@ Get-Content .\logs\mnm.log
 
 Use `build\Release` instead for the optimized executable. For the CLI, the working directory, not the executable's directory, determines the log and default `data\mnm.db` location.
 
-The GUI (`mnm_gui_app.exe`) also keeps `data\mnm.db` and `data\gui-settings.cfg` relative to the working directory in a normal development build. When a file named `portable.marker` is present next to `mnm_gui_app.exe` (as in the portable package), it uses `data\` next to the executable instead, regardless of the working directory.
+The GUI (`mnm_gui_app.exe`) uses `data\` next to the executable for `mnm.db`, `mnm.db.lock`, and `gui-settings.cfg`; if that directory is not writable it falls back to `%LOCALAPPDATA%\MOBIN Network Monitor\data` and shows a warning. Stage 6.3 also stores `dns-catalog.json`, `dns-rollback.json`, and `dns-operations\` request/response files under that same `data\` directory. The built-in DNS catalog seed is embedded in the executable, so no catalog sidecar file is required.
 
 ## Portable Windows x64 Release package
 
