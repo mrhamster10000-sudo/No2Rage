@@ -39,14 +39,16 @@ constexpr float kSidebarMaxWidth = 400.0f;
 constexpr float kSidebarGap = 12.0f;
 constexpr float kAlertRowHeight = 58.0f;
 constexpr float kDiagnosticRowHeight = 68.0f;
-constexpr float kNavButtonWidth = 76.0f;
+constexpr float kNavButtonWidth = 66.0f;
 constexpr float kNavButtonHeight = 28.0f;
-constexpr float kNavButtonGap = 6.0f;
+constexpr float kNavButtonGap = 5.0f;
 constexpr float kNavGap = 16.0f;
 constexpr float kNavTop = 20.0f;
 constexpr float kManageToolbarHeight = 56.0f;
 constexpr float kTargetRowHeight = 44.0f;
 constexpr float kManageButtonHeight = 36.0f;
+constexpr float kDnsCatalogRowHeight = 44.0f;
+constexpr std::size_t kDnsAdapterDropdownRows = 6;
 constexpr float kRangeButtonWidth = 52.0f;
 constexpr float kRangeButtonGap = 6.0f;
 constexpr float kHistoryRowHeight = 42.0f;
@@ -208,6 +210,7 @@ struct Layout {
     D2D1_RECT_F nav_history{};
     D2D1_RECT_F nav_quality{};
     D2D1_RECT_F nav_targets{};
+    D2D1_RECT_F nav_dns{};
     D2D1_RECT_F nav_settings{};
     float table_first_row_y = 0.0f;
     std::size_t table_visible_rows = 0;
@@ -262,6 +265,48 @@ struct SettingsPageLayout {
     D2D1_RECT_F theme_light_button{};
     D2D1_RECT_F defaults_button{};
     D2D1_RECT_F save_button{};
+};
+
+struct DnsPageLayout {
+    D2D1_RECT_F toolbar{};
+    D2D1_RECT_F refresh_button{};
+    D2D1_RECT_F restore_button{};
+    D2D1_RECT_F flush_button{};
+    D2D1_RECT_F adapter_card{};
+    D2D1_RECT_F adapter_selector{};
+    D2D1_RECT_F adapter_dropdown{};
+    std::array<D2D1_RECT_F, kDnsAdapterDropdownRows> adapter_rows{};
+    D2D1_RECT_F adapter_list_prev{};
+    D2D1_RECT_F adapter_list_next{};
+    D2D1_RECT_F apply_card{};
+    D2D1_RECT_F ipv4_auto_button{};
+    D2D1_RECT_F ipv4_apply_button{};
+    D2D1_RECT_F ipv6_auto_button{};
+    D2D1_RECT_F ipv6_apply_button{};
+    D2D1_RECT_F apply_both_button{};
+    D2D1_RECT_F catalog_card{};
+    std::array<D2D1_RECT_F, 5> category_buttons{};
+    std::array<D2D1_RECT_F, 3> protocol_buttons{};
+    D2D1_RECT_F search_field{};
+    D2D1_RECT_F search_clear{};
+    std::array<D2D1_RECT_F, dns_catalog_page_size> catalog_rows{};
+    D2D1_RECT_F catalog_prev{};
+    D2D1_RECT_F catalog_next{};
+    D2D1_RECT_F add_button{};
+    D2D1_RECT_F edit_button{};
+    D2D1_RECT_F delete_button{};
+    D2D1_RECT_F restore_builtins_button{};
+    D2D1_RECT_F confirmation_card{};
+    D2D1_RECT_F confirm_apply_button{};
+    D2D1_RECT_F confirm_cancel_button{};
+    D2D1_RECT_F form_card{};
+    D2D1_RECT_F form_name_field{};
+    D2D1_RECT_F form_primary_field{};
+    D2D1_RECT_F form_secondary_field{};
+    D2D1_RECT_F form_protocol_ipv4{};
+    D2D1_RECT_F form_protocol_ipv6{};
+    D2D1_RECT_F form_save_button{};
+    D2D1_RECT_F form_cancel_button{};
 };
 
 TargetsPageLayout compute_targets_layout(float width, float height) noexcept {
@@ -324,6 +369,155 @@ SettingsPageLayout compute_settings_layout(float width, float height) noexcept {
                                        page.card.bottom - 18.0f);
     page.save_button = D2D1::RectF(field_left + 182.0f, page.card.bottom - 54.0f,
                                    field_left + 182.0f + 150.0f, page.card.bottom - 18.0f);
+    return page;
+}
+
+DnsPageLayout compute_dns_layout(float width, float height) noexcept {
+    DnsPageLayout page;
+    const float left = kMargin;
+    const float right = std::max(left + 320.0f, width - kMargin);
+    const float top = kStatusTop;
+    const float bottom = std::max(top + 300.0f, height - kMargin);
+    const float body_top = top + 76.0f;
+
+    page.toolbar = D2D1::RectF(left, top, right, top + 64.0f);
+    page.flush_button = D2D1::RectF(right - 16.0f - 122.0f, top + 16.0f, right - 16.0f,
+                                    top + 46.0f);
+    page.restore_button = D2D1::RectF(page.flush_button.left - 8.0f - 156.0f, top + 16.0f,
+                                      page.flush_button.left - 8.0f, top + 46.0f);
+    page.refresh_button = D2D1::RectF(page.restore_button.left - 8.0f - 140.0f, top + 16.0f,
+                                      page.restore_button.left - 8.0f, top + 46.0f);
+
+    const float total_width = right - left;
+    const float left_width = std::clamp(total_width * 0.40f, 360.0f, 440.0f);
+    page.adapter_card = D2D1::RectF(left, body_top, left + left_width,
+                                    std::min(body_top + 232.0f, bottom - 146.0f));
+    page.apply_card = D2D1::RectF(left, page.adapter_card.bottom + kGap, left + left_width, bottom);
+    const float catalog_left = page.adapter_card.right + kGap;
+    page.catalog_card = D2D1::RectF(catalog_left, body_top, right, bottom);
+
+    // Adapter selector and its dropdown overlay.
+    page.adapter_selector = D2D1::RectF(page.adapter_card.left + 16.0f,
+                                        page.adapter_card.top + 30.0f, page.adapter_card.right - 16.0f,
+                                        page.adapter_card.top + 62.0f);
+    page.adapter_dropdown =
+        D2D1::RectF(page.adapter_selector.left, page.adapter_selector.bottom + 2.0f,
+                    page.adapter_selector.right, page.adapter_selector.bottom + 2.0f + 206.0f);
+    for (std::size_t i = 0; i < page.adapter_rows.size(); ++i) {
+        const float y = page.adapter_dropdown.top + 6.0f + static_cast<float>(i) * 27.0f;
+        page.adapter_rows[i] = D2D1::RectF(page.adapter_dropdown.left + 6.0f, y,
+                                           page.adapter_dropdown.right - 6.0f, y + 24.0f);
+    }
+    const float pager_y = page.adapter_dropdown.bottom - 28.0f;
+    page.adapter_list_prev = D2D1::RectF(page.adapter_dropdown.left + 8.0f, pager_y,
+                                         page.adapter_dropdown.left + 88.0f, pager_y + 22.0f);
+    page.adapter_list_next = D2D1::RectF(page.adapter_dropdown.right - 88.0f, pager_y,
+                                         page.adapter_dropdown.right - 8.0f, pager_y + 22.0f);
+
+    // Apply card rows.
+    const float apply_left = page.apply_card.left + 16.0f;
+    const float apply_right = page.apply_card.right - 16.0f;
+    const float apply_top = page.apply_card.top;
+    const float ipv4_y = apply_top + 26.0f;
+    const float ipv6_y = apply_top + 70.0f;
+    page.ipv4_apply_button =
+        D2D1::RectF(apply_right - 104.0f, ipv4_y + 2.0f, apply_right, ipv4_y + 28.0f);
+    page.ipv4_auto_button = D2D1::RectF(page.ipv4_apply_button.left - 8.0f - 88.0f, ipv4_y + 2.0f,
+                                        page.ipv4_apply_button.left - 8.0f, ipv4_y + 28.0f);
+    page.ipv6_apply_button =
+        D2D1::RectF(apply_right - 104.0f, ipv6_y + 2.0f, apply_right, ipv6_y + 28.0f);
+    page.ipv6_auto_button = D2D1::RectF(page.ipv6_apply_button.left - 8.0f - 88.0f, ipv6_y + 2.0f,
+                                        page.ipv6_apply_button.left - 8.0f, ipv6_y + 28.0f);
+    page.apply_both_button = D2D1::RectF(apply_left, apply_top + 116.0f, apply_left + 150.0f,
+                                         apply_top + 140.0f);
+
+    // Catalog filters, search, rows and actions.
+    const float catalog_left_in = page.catalog_card.left + 16.0f;
+    const float catalog_right_in = page.catalog_card.right - 16.0f;
+    const float catalog_top = page.catalog_card.top;
+    const float filter_width = (catalog_right_in - catalog_left_in - 4.0f * 6.0f) / 5.0f;
+    for (std::size_t i = 0; i < page.category_buttons.size(); ++i) {
+        const float x = catalog_left_in + static_cast<float>(i) * (filter_width + 6.0f);
+        page.category_buttons[i] = D2D1::RectF(x, catalog_top + 32.0f, x + filter_width,
+                                               catalog_top + 58.0f);
+    }
+    const float protocol_y = catalog_top + 66.0f;
+    for (std::size_t i = 0; i < page.protocol_buttons.size(); ++i) {
+        const float x = catalog_left_in + static_cast<float>(i) * 76.0f;
+        page.protocol_buttons[i] = D2D1::RectF(x, protocol_y, x + 70.0f, protocol_y + 26.0f);
+    }
+    page.search_field = D2D1::RectF(catalog_left_in + 236.0f, protocol_y, catalog_right_in,
+                                    protocol_y + 26.0f);
+    page.search_clear = D2D1::RectF(page.search_field.right - 62.0f, protocol_y + 2.0f,
+                                    page.search_field.right - 4.0f, protocol_y + 24.0f);
+    const float rows_top = catalog_top + 100.0f;
+    for (std::size_t i = 0; i < page.catalog_rows.size(); ++i) {
+        const float y = rows_top + static_cast<float>(i) * kDnsCatalogRowHeight;
+        page.catalog_rows[i] = D2D1::RectF(page.catalog_card.left + 12.0f, y,
+                                           page.catalog_card.right - 12.0f,
+                                           y + kDnsCatalogRowHeight - 4.0f);
+    }
+    const float pager_top = rows_top + static_cast<float>(dns_catalog_page_size) * kDnsCatalogRowHeight + 6.0f;
+    page.catalog_prev = D2D1::RectF(catalog_left_in, pager_top, catalog_left_in + 76.0f,
+                                    pager_top + 26.0f);
+    page.catalog_next = D2D1::RectF(catalog_right_in - 76.0f, pager_top, catalog_right_in,
+                                    pager_top + 26.0f);
+    const float actions_top = pager_top + 38.0f;
+    page.add_button = D2D1::RectF(catalog_left_in, actions_top, catalog_left_in + 104.0f,
+                                  actions_top + 30.0f);
+    page.edit_button = D2D1::RectF(page.add_button.right + 8.0f, actions_top,
+                                   page.add_button.right + 8.0f + 92.0f, actions_top + 30.0f);
+    page.delete_button = D2D1::RectF(page.edit_button.right + 8.0f, actions_top,
+                                     page.edit_button.right + 8.0f + 104.0f, actions_top + 30.0f);
+    page.restore_builtins_button = D2D1::RectF(catalog_right_in - 178.0f, actions_top,
+                                               catalog_right_in, actions_top + 30.0f);
+
+    // Explicit confirmation overlay.
+    const float content_width = right - left;
+    const float confirm_width = std::min(620.0f, content_width - 48.0f);
+    const float confirm_height = 246.0f;
+    const float confirm_left = left + (content_width - confirm_width) * 0.5f;
+    const float confirm_top = body_top + (bottom - body_top - confirm_height) * 0.5f;
+    page.confirmation_card =
+        D2D1::RectF(confirm_left, confirm_top, confirm_left + confirm_width,
+                    confirm_top + confirm_height);
+    page.confirm_apply_button =
+        D2D1::RectF(page.confirmation_card.right - 16.0f - 140.0f,
+                    page.confirmation_card.bottom - 48.0f, page.confirmation_card.right - 16.0f,
+                    page.confirmation_card.bottom - 16.0f);
+    page.confirm_cancel_button =
+        D2D1::RectF(page.confirm_apply_button.left - 8.0f - 110.0f,
+                    page.confirmation_card.bottom - 48.0f, page.confirm_apply_button.left - 8.0f,
+                    page.confirmation_card.bottom - 16.0f);
+
+    // Custom entry form overlay.
+    const float form_width = std::min(560.0f, content_width - 48.0f);
+    const float form_height = 360.0f;
+    const float form_left = left + (content_width - form_width) * 0.5f;
+    const float form_top = body_top + (bottom - body_top - form_height) * 0.5f;
+    page.form_card = D2D1::RectF(form_left, form_top, form_left + form_width,
+                                 form_top + form_height);
+    const float form_field_left = page.form_card.left + 20.0f;
+    const float form_field_right = page.form_card.right - 20.0f;
+    page.form_name_field = D2D1::RectF(form_field_left, page.form_card.top + 68.0f,
+                                       form_field_right, page.form_card.top + 102.0f);
+    page.form_primary_field = D2D1::RectF(form_field_left, page.form_card.top + 140.0f,
+                                          form_field_right, page.form_card.top + 174.0f);
+    page.form_secondary_field = D2D1::RectF(form_field_left, page.form_card.top + 212.0f,
+                                            form_field_right, page.form_card.top + 246.0f);
+    page.form_protocol_ipv4 = D2D1::RectF(form_field_left, page.form_card.top + 268.0f,
+                                          form_field_left + 96.0f, page.form_card.top + 296.0f);
+    page.form_protocol_ipv6 = D2D1::RectF(page.form_protocol_ipv4.right + 8.0f,
+                                          page.form_card.top + 268.0f,
+                                          page.form_protocol_ipv4.right + 8.0f + 96.0f,
+                                          page.form_card.top + 296.0f);
+    page.form_save_button = D2D1::RectF(page.form_card.right - 20.0f - 136.0f,
+                                        page.form_card.bottom - 50.0f, page.form_card.right - 20.0f,
+                                        page.form_card.bottom - 18.0f);
+    page.form_cancel_button = D2D1::RectF(page.form_save_button.left - 8.0f - 104.0f,
+                                          page.form_card.bottom - 50.0f,
+                                          page.form_save_button.left - 8.0f,
+                                          page.form_card.bottom - 18.0f);
     return page;
 }
 
@@ -450,6 +644,17 @@ std::wstring widen(std::string_view text) {
     return result;
 }
 
+std::string narrow_utf8(std::wstring_view text) {
+    if (text.empty()) return {};
+    const int length = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                                           nullptr, 0, nullptr, nullptr);
+    if (length <= 0) return {};
+    std::string result(static_cast<std::size_t>(length), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), result.data(),
+                        length, nullptr, nullptr);
+    return result;
+}
+
 std::wstring format_number(double value, int precision) {
     std::wostringstream out;
     out.imbue(std::locale::classic());
@@ -537,7 +742,7 @@ Layout compute_layout(float width, float height, const DashboardModel& model) no
                                      button_top + kButtonHeight);
     layout.start_button = D2D1::RectF(layout.stop_button.left - kButtonGap - kButtonWidth, button_top,
                                       layout.stop_button.left - kButtonGap, button_top + kButtonHeight);
-    const float nav_width = 5.0f * kNavButtonWidth + 4.0f * kNavButtonGap;
+    const float nav_width = 6.0f * kNavButtonWidth + 5.0f * kNavButtonGap;
     const float nav_right = layout.start_button.left - kNavGap;
     const float nav_left = nav_right - nav_width;
     layout.nav_live = D2D1::RectF(nav_left, kNavTop, nav_left + kNavButtonWidth,
@@ -551,8 +756,11 @@ Layout compute_layout(float width, float height, const DashboardModel& model) no
     layout.nav_targets = D2D1::RectF(layout.nav_quality.right + kNavButtonGap, kNavTop,
                                      layout.nav_quality.right + kNavButtonGap + kNavButtonWidth,
                                      kNavTop + kNavButtonHeight);
-    layout.nav_settings = D2D1::RectF(layout.nav_targets.right + kNavButtonGap, kNavTop,
-                                      layout.nav_targets.right + kNavButtonGap + kNavButtonWidth,
+    layout.nav_dns = D2D1::RectF(layout.nav_targets.right + kNavButtonGap, kNavTop,
+                                 layout.nav_targets.right + kNavButtonGap + kNavButtonWidth,
+                                 kNavTop + kNavButtonHeight);
+    layout.nav_settings = D2D1::RectF(layout.nav_dns.right + kNavButtonGap, kNavTop,
+                                      layout.nav_dns.right + kNavButtonGap + kNavButtonWidth,
                                       kNavTop + kNavButtonHeight);
     const float header_right = std::max(left, nav_left - 12.0f);
     layout.title = D2D1::RectF(left + 14.0f, 7.0f, header_right, 35.0f);
@@ -2467,6 +2675,731 @@ void draw_connection_info(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush
               (hq.quality && !hq.quality->error.empty()) ? pal().danger_text : kTextSecondary);
 }
 
+const wchar_t* dns_filter_label(DnsCatalogFilter filter) noexcept {
+    switch (filter) {
+    case DnsCatalogFilter::All: return L"All";
+    case DnsCatalogFilter::General: return L"General";
+    case DnsCatalogFilter::Family: return L"Family";
+    case DnsCatalogFilter::Secure: return L"Secure";
+    case DnsCatalogFilter::Custom: return L"Custom";
+    }
+    return L"All";
+}
+
+const wchar_t* dns_protocol_filter_label(DnsProtocolFilter filter) noexcept {
+    switch (filter) {
+    case DnsProtocolFilter::All: return L"All";
+    case DnsProtocolFilter::Ipv4: return L"IPv4";
+    case DnsProtocolFilter::Ipv6: return L"IPv6";
+    }
+    return L"All";
+}
+
+std::wstring dns_config_summary(const DnsCurrentConfigUi& config) {
+    if (!config.ok) {
+        return config.error.empty() ? std::wstring(L"Unavailable") : config.error;
+    }
+    std::wstring text = config.mode;
+    if (!config.servers.empty()) text += L" \u00B7 " + config.servers;
+    return text;
+}
+
+bool dns_has_adapter(const DnsUiState& state) noexcept {
+    return !state.selected_adapter_guid.empty();
+}
+
+std::size_t dns_catalog_page(const DnsUiState& state) noexcept {
+    const std::size_t total = state.catalog_rows.size();
+    const std::size_t pages =
+        total == 0 ? 1 : (total + dns_catalog_page_size - 1) / dns_catalog_page_size;
+    return std::min(state.catalog_page, pages - 1);
+}
+
+std::size_t dns_catalog_page_count(const DnsUiState& state) noexcept {
+    const std::size_t total = state.catalog_rows.size();
+    return total == 0 ? 1 : (total + dns_catalog_page_size - 1) / dns_catalog_page_size;
+}
+
+bool dns_selection_ready(const DnsSelectionUi& selection) noexcept {
+    return selection.active || selection.automatic;
+}
+
+void draw_dns_view(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
+                   IDWriteTextFormat* section_format, IDWriteTextFormat* small_left,
+                   IDWriteTextFormat* small_right, IDWriteTextFormat* small_bold_left,
+                   IDWriteTextFormat* button_format, IDWriteTextFormat* wrap_format,
+                   IDWriteTextFormat* input_format, const DnsPageLayout& page,
+                   const DnsUiState& state, DashboardControl hot, DashboardControl pressed) {
+    const bool controls_enabled = !state.operation_busy && !state.confirmation.active && !state.form.open;
+
+    // Toolbar: title, operation status, and the three primary actions.
+    draw_card(target, brush, page.toolbar);
+    draw_text(target, brush, section_format, L"DNS MANAGER",
+              D2D1::RectF(page.toolbar.left + 16.0f, page.toolbar.top + 8.0f,
+                          page.refresh_button.left - 12.0f, page.toolbar.top + 25.0f),
+              kTextSecondary);
+    std::wstring status;
+    UINT32 status_color = kTextSecondary;
+    if (state.operation_busy) {
+        status = state.operation_message.empty() ? L"Working..." : state.operation_message;
+        status_color = pal().info;
+    } else if (!state.flush_message.empty()) {
+        status = state.flush_message;
+        status_color = state.flush_error ? pal().danger_text
+                                         : (state.flush_success ? kGreen : kTextSecondary);
+    } else if (!state.operation_message.empty()) {
+        status = state.operation_message;
+        status_color = state.operation_error ? pal().danger_text
+                                             : (state.operation_success ? kGreen : kTextSecondary);
+    } else if (!state.catalog_message.empty()) {
+        status = state.catalog_message;
+        status_color = state.catalog_message_error ? pal().danger_text : kGreen;
+    } else if (state.adapters_loading) {
+        status = L"Loading network adapters and current DNS settings...";
+    } else if (!state.adapters_error.empty()) {
+        status = state.adapters_error;
+        status_color = pal().danger_text;
+    } else if (!state.initialized) {
+        status = L"Open DNS to load the built-in catalog and network adapters.";
+    } else {
+        status = L"Built-in entries are imported as supplied and are not availability, speed, or security verified.";
+    }
+    draw_text(target, brush, wrap_format, status,
+              D2D1::RectF(page.toolbar.left + 16.0f, page.toolbar.top + 28.0f,
+                          page.refresh_button.left - 12.0f, page.toolbar.bottom - 4.0f),
+              status_color);
+    const bool refresh_enabled = controls_enabled && !state.adapters_loading;
+    draw_button(target, brush, button_format, page.refresh_button, L"Refresh adapters", refresh_enabled,
+                hot == DashboardControl::DnsRefreshAdapters,
+                pressed == DashboardControl::DnsRefreshAdapters, kBlue, kBlueHover, kBluePressed);
+    const bool restore_enabled =
+        controls_enabled && dns_has_adapter(state) && (state.has_rollback_ipv4 || state.has_rollback_ipv6);
+    draw_button(target, brush, button_format, page.restore_button, L"Restore Previous DNS",
+                restore_enabled, hot == DashboardControl::DnsRestorePrevious,
+                pressed == DashboardControl::DnsRestorePrevious, kCardBgDark, kBorder, kBluePressed);
+    draw_button(target, brush, button_format, page.flush_button, L"Flush DNS cache",
+                controls_enabled && !state.flush_busy, hot == DashboardControl::DnsFlush,
+                pressed == DashboardControl::DnsFlush, kOrange, pal().warning_soft, kBluePressed);
+
+    // Adapter selection and current DNS configuration.
+    draw_card(target, brush, page.adapter_card);
+    const float adapter_left = page.adapter_card.left + 16.0f;
+    const float adapter_right = page.adapter_card.right - 16.0f;
+    draw_text(target, brush, section_format, L"NETWORK ADAPTER",
+              D2D1::RectF(adapter_left, page.adapter_card.top + 8.0f, adapter_right,
+                          page.adapter_card.top + 24.0f),
+              kTextSecondary);
+    std::wstring adapter_label = L"Select an adapter";
+    std::wstring adapter_status;
+    for (const auto& adapter : state.adapters) {
+        if (adapter.guid == state.selected_adapter_guid) {
+            adapter_label = adapter.name.empty() ? adapter.guid_text : adapter.name;
+            adapter_status = adapter.status;
+            break;
+        }
+    }
+    if (state.adapters_loading) adapter_label = L"Loading adapters...";
+    else if (state.adapters.empty() && !state.adapters_error.empty()) adapter_label = L"No adapters loaded";
+    draw_input(target, brush, input_format, page.adapter_selector, adapter_label, L"Select an adapter",
+               false, controls_enabled && !state.adapters.empty());
+    draw_text(target, brush, small_right, L"\u25BE",
+              D2D1::RectF(page.adapter_selector.right - 22.0f, page.adapter_selector.top + 5.0f,
+                          page.adapter_selector.right - 8.0f, page.adapter_selector.bottom - 4.0f),
+              kTextSecondary);
+    std::wstring adapter_meta = adapter_status;
+    for (const auto& adapter : state.adapters) {
+        if (adapter.guid == state.selected_adapter_guid) {
+            if (!adapter.description.empty()) {
+                if (!adapter_meta.empty()) adapter_meta += L" \u00B7 ";
+                adapter_meta += adapter.description;
+            }
+            break;
+        }
+    }
+    draw_text(target, brush, small_left,
+              adapter_meta.empty() ? L"Stable interface GUID identifies the adapter."
+                                    : adapter_meta,
+              D2D1::RectF(adapter_left, page.adapter_card.top + 68.0f, adapter_right,
+                          page.adapter_card.top + 84.0f),
+              kTextSecondary);
+    std::wstring guid_text = state.selected_adapter_guid.empty()
+                                 ? std::wstring(L"GUID: not selected")
+                                 : L"GUID: " + widen(state.selected_adapter_guid);
+    draw_text(target, brush, small_left, guid_text,
+              D2D1::RectF(adapter_left, page.adapter_card.top + 88.0f, adapter_right,
+                          page.adapter_card.top + 102.0f),
+              kTextMuted);
+    brush->SetColor(color(pal().divider));
+    target->DrawLine(D2D1::Point2F(adapter_left, page.adapter_card.top + 108.0f),
+                     D2D1::Point2F(adapter_right, page.adapter_card.top + 108.0f), brush, 1.0f);
+    const bool reading = state.dns_loading;
+    const bool no_adapter = !dns_has_adapter(state);
+    const std::wstring current_placeholder =
+        no_adapter ? L"Select an adapter to read current DNS settings."
+                   : L"Reading current DNS settings...";
+    draw_text(target, brush, small_bold_left, L"CURRENT IPv4 DNS",
+              D2D1::RectF(adapter_left, page.adapter_card.top + 114.0f, adapter_right,
+                          page.adapter_card.top + 128.0f),
+              kTextMuted);
+    draw_text(target, brush, wrap_format,
+              reading || no_adapter ? current_placeholder : dns_config_summary(state.current_ipv4),
+              D2D1::RectF(adapter_left, page.adapter_card.top + 130.0f, adapter_right,
+                          page.adapter_card.top + 166.0f),
+              reading || no_adapter ? kTextSecondary
+                                    : (state.current_ipv4.ok ? kText : pal().danger_text));
+    draw_text(target, brush, small_bold_left, L"CURRENT IPv6 DNS",
+              D2D1::RectF(adapter_left, page.adapter_card.top + 170.0f, adapter_right,
+                          page.adapter_card.top + 184.0f),
+              kTextMuted);
+    draw_text(target, brush, wrap_format,
+              reading || no_adapter ? current_placeholder : dns_config_summary(state.current_ipv6),
+              D2D1::RectF(adapter_left, page.adapter_card.top + 186.0f, adapter_right,
+                          page.adapter_card.top + 222.0f),
+              reading || no_adapter ? kTextSecondary
+                                    : (state.current_ipv6.ok ? kText : pal().danger_text));
+
+    // Apply selections for each protocol, separately.
+    draw_card(target, brush, page.apply_card);
+    const float apply_left = page.apply_card.left + 16.0f;
+    const float apply_right = page.apply_card.right - 16.0f;
+    draw_text(target, brush, section_format, L"APPLY DNS",
+              D2D1::RectF(apply_left, page.apply_card.top + 8.0f, apply_right,
+                          page.apply_card.top + 24.0f),
+              kTextSecondary);
+    auto draw_selection_row = [&](float y, const wchar_t* protocol_label,
+                                  const DnsSelectionUi& selection, const D2D1_RECT_F& auto_rect,
+                                  const D2D1_RECT_F& apply_rect, DashboardControl auto_control,
+                                  DashboardControl apply_control, const wchar_t* apply_label) {
+        draw_text(target, brush, small_bold_left, protocol_label,
+                  D2D1::RectF(apply_left, y, apply_left + 54.0f, y + 16.0f), kTextMuted);
+        std::wstring line;
+        UINT32 line_color = kTextSecondary;
+        if (selection.automatic) {
+            line = L"Automatic (DHCP)";
+            line_color = kText;
+        } else if (selection.active) {
+            line = selection.label;
+            if (!selection.primary.empty()) line += L" \u00B7 " + selection.primary;
+            if (!selection.secondary.empty()) line += L" / " + selection.secondary;
+            line_color = kText;
+        } else {
+            line = L"No server selected";
+        }
+        draw_text(target, brush, small_left, line,
+                  D2D1::RectF(apply_left + 54.0f, y + 1.0f, auto_rect.left - 8.0f, y + 18.0f),
+                  line_color);
+        const bool enabled = controls_enabled && dns_has_adapter(state);
+        draw_button(target, brush, button_format, auto_rect, L"Automatic", enabled,
+                    hot == auto_control, pressed == auto_control,
+                    selection.automatic ? kBlue : kCardBgDark,
+                    selection.automatic ? kBlueHover : kBorder, kBluePressed);
+        const bool can_apply = enabled && dns_selection_ready(selection);
+        draw_button(target, brush, button_format, apply_rect, apply_label, can_apply,
+                    hot == apply_control, pressed == apply_control, kBlue, kBlueHover, kBluePressed);
+    };
+    draw_selection_row(page.apply_card.top + 26.0f, L"IPv4", state.ipv4_selection,
+                       page.ipv4_auto_button, page.ipv4_apply_button, DashboardControl::DnsIpv4Automatic,
+                       DashboardControl::DnsIpv4Apply, L"Apply IPv4");
+    draw_selection_row(page.apply_card.top + 70.0f, L"IPv6", state.ipv6_selection,
+                       page.ipv6_auto_button, page.ipv6_apply_button, DashboardControl::DnsIpv6Automatic,
+                       DashboardControl::DnsIpv6Apply, L"Apply IPv6");
+    const bool both_ready =
+        dns_selection_ready(state.ipv4_selection) && dns_selection_ready(state.ipv6_selection);
+    draw_button(target, brush, button_format, page.apply_both_button, L"Apply both selected",
+                controls_enabled && dns_has_adapter(state) && both_ready,
+                hot == DashboardControl::DnsApplyBoth, pressed == DashboardControl::DnsApplyBoth,
+                kCardBgDark, kBorder, kBluePressed);
+    const std::wstring apply_note =
+        state.operation_busy ? std::wstring(L"Working...")
+        : !state.operation_message.empty() ? std::wstring(L"See status for outcome.")
+                                           : std::wstring(L"Confirmation required.");
+    draw_text(target, brush, small_left, apply_note,
+              D2D1::RectF(page.apply_both_button.right + 8.0f, page.apply_both_button.top + 4.0f,
+                          apply_right, page.apply_both_button.bottom),
+              state.operation_busy ? pal().info : kTextMuted);
+
+    // Catalog card.
+    draw_card(target, brush, page.catalog_card);
+    const float catalog_left = page.catalog_card.left + 16.0f;
+    const float catalog_right = page.catalog_card.right - 16.0f;
+    const float catalog_top = page.catalog_card.top;
+    draw_text(target, brush, section_format, L"DNS CATALOG",
+              D2D1::RectF(catalog_left, catalog_top + 8.0f, catalog_right - 180.0f, catalog_top + 24.0f),
+              kTextSecondary);
+    const std::wstring count_text = std::to_wstring(state.catalog_rows.size()) + L" shown \u00B7 " +
+                                    std::to_wstring(state.catalog_page + 1) + L"/" +
+                                    std::to_wstring(dns_catalog_page_count(state));
+    draw_text(target, brush, small_right, count_text,
+              D2D1::RectF(catalog_right - 180.0f, catalog_top + 9.0f, catalog_right, catalog_top + 25.0f),
+              kTextMuted);
+    for (std::size_t i = 0; i < page.category_buttons.size(); ++i) {
+        const auto filter = static_cast<DnsCatalogFilter>(i);
+        const bool selected = state.category_filter == filter;
+        draw_button(target, brush, button_format, page.category_buttons[i], dns_filter_label(filter),
+                    controls_enabled, false, false, selected ? kBlue : kCardBgDark,
+                    selected ? kBlueHover : kBorder, kBluePressed);
+    }
+    for (std::size_t i = 0; i < page.protocol_buttons.size(); ++i) {
+        const auto filter = static_cast<DnsProtocolFilter>(i);
+        const bool selected = state.protocol_filter == filter;
+        draw_button(target, brush, button_format, page.protocol_buttons[i],
+                    dns_protocol_filter_label(filter), controls_enabled, false, false,
+                    selected ? kBlue : kCardBgDark, selected ? kBlueHover : kBorder, kBluePressed);
+    }
+    draw_input(target, brush, input_format, page.search_field, state.search,
+               L"Search server name or address", state.search_focus, controls_enabled);
+    if (!state.search.empty()) {
+        draw_button(target, brush, button_format, page.search_clear, L"Clear", controls_enabled,
+                    hot == DashboardControl::DnsSearchClear, pressed == DashboardControl::DnsSearchClear,
+                    kCardBgDark, kBorder, kBluePressed);
+    }
+
+    const std::size_t page_index = dns_catalog_page(state);
+    const std::size_t first = page_index * dns_catalog_page_size;
+    const std::size_t visible =
+        state.catalog_rows.size() > first
+            ? std::min(dns_catalog_page_size, state.catalog_rows.size() - first)
+            : 0;
+    if (state.catalog_rows.empty()) {
+        draw_text(target, brush, small_left, L"No DNS entries match the current filters.",
+                  D2D1::RectF(catalog_left, catalog_top + 108.0f, catalog_right, catalog_top + 130.0f),
+                  kTextSecondary);
+        draw_text(target, brush, small_left,
+                  L"Use Add DNS entry to create a custom server, or restore the built-in catalog.",
+                  D2D1::RectF(catalog_left, catalog_top + 130.0f, catalog_right, catalog_top + 152.0f),
+                  kTextMuted);
+    } else {
+        for (std::size_t row = 0; row < visible; ++row) {
+            const auto& entry = state.catalog_rows[first + row];
+            const D2D1_RECT_F rect = page.catalog_rows[row];
+            const bool selected = entry.id == state.selected_catalog_id ||
+                                  (!state.ipv4_selection.entry_id.empty() &&
+                                   entry.id == state.ipv4_selection.entry_id) ||
+                                  (!state.ipv6_selection.entry_id.empty() &&
+                                   entry.id == state.ipv6_selection.entry_id);
+            brush->SetColor(color(selected ? lerp_color(kCardBg, kBlue, 0.16f) : kCardBgDark));
+            target->FillRoundedRectangle(D2D1::RoundedRect(rect, 6.0f, 6.0f), brush);
+            brush->SetColor(color(selected ? kBlue : pal().divider));
+            target->DrawRoundedRectangle(D2D1::RoundedRect(rect, 6.0f, 6.0f), brush, 1.0f);
+            draw_text(target, brush, small_bold_left, entry.name,
+                      D2D1::RectF(rect.left + 10.0f, rect.top + 3.0f, rect.left + 250.0f,
+                                  rect.top + 20.0f),
+                      kText);
+            std::wstring addresses = entry.primary;
+            if (!entry.secondary.empty()) addresses += L" / " + entry.secondary;
+            draw_text(target, brush, small_left, addresses,
+                      D2D1::RectF(rect.left + 258.0f, rect.top + 4.0f, rect.right - 8.0f,
+                                  rect.top + 20.0f),
+                      kTextSecondary);
+            std::wstring meta = entry.protocol + L" \u00B7 " + entry.category;
+            if (entry.built_in) {
+                meta += entry.overridden ? L" \u00B7 built-in (edited) \u00B7 unverified"
+                                         : L" \u00B7 unverified";
+            } else {
+                meta += L" \u00B7 custom";
+            }
+            if (entry.warning) meta += L" \u00B7 PRIVATE / NON-GLOBAL";
+            draw_text(target, brush, small_left, meta,
+                      D2D1::RectF(rect.left + 10.0f, rect.top + 21.0f, rect.right - 8.0f,
+                                  rect.top + 37.0f),
+                      entry.warning ? kOrange : kTextMuted);
+        }
+    }
+    const std::size_t page_count = dns_catalog_page_count(state);
+    draw_button(target, brush, button_format, page.catalog_prev, L"Prev",
+                controls_enabled && page_index > 0, hot == DashboardControl::DnsCatalogPrev,
+                pressed == DashboardControl::DnsCatalogPrev, kCardBgDark, kBorder, kBluePressed);
+    draw_button(target, brush, button_format, page.catalog_next, L"Next",
+                controls_enabled && page_index + 1 < page_count,
+                hot == DashboardControl::DnsCatalogNext, pressed == DashboardControl::DnsCatalogNext,
+                kCardBgDark, kBorder, kBluePressed);
+    const bool has_catalog_selection = !state.selected_catalog_id.empty();
+    draw_button(target, brush, button_format, page.add_button, L"Add DNS entry", controls_enabled,
+                hot == DashboardControl::DnsCatalogAdd, pressed == DashboardControl::DnsCatalogAdd,
+                kBlue, kBlueHover, kBluePressed);
+    draw_button(target, brush, button_format, page.edit_button, L"Edit", controls_enabled && has_catalog_selection,
+                hot == DashboardControl::DnsCatalogEdit, pressed == DashboardControl::DnsCatalogEdit,
+                kCardBgDark, kBorder, kBluePressed);
+    draw_button(target, brush, button_format, page.delete_button, L"Delete",
+                controls_enabled && has_catalog_selection, hot == DashboardControl::DnsCatalogDelete,
+                pressed == DashboardControl::DnsCatalogDelete, kRed, kRedHover, kRedPressed);
+    draw_button(target, brush, button_format, page.restore_builtins_button, L"Restore built-ins",
+                controls_enabled, hot == DashboardControl::DnsCatalogRestoreBuiltins,
+                pressed == DashboardControl::DnsCatalogRestoreBuiltins, kCardBgDark, kBorder,
+                kBluePressed);
+
+    // Adapter dropdown overlay.
+    if (state.adapter_dropdown_open) {
+        draw_card(target, brush, page.adapter_dropdown, kCardBg, kBorder, 8.0f);
+        const std::size_t total = state.adapters.size();
+        const std::size_t offset =
+            total > 0 ? std::min(state.adapter_dropdown_offset, total - 1) : 0;
+        const std::size_t visible_adapters =
+            total > offset ? std::min(kDnsAdapterDropdownRows, total - offset) : 0;
+        for (std::size_t row = 0; row < visible_adapters; ++row) {
+            const auto& adapter = state.adapters[offset + row];
+            const D2D1_RECT_F rect = page.adapter_rows[row];
+            const bool selected = adapter.guid == state.selected_adapter_guid;
+            brush->SetColor(color(selected ? lerp_color(kCardBg, kBlue, 0.16f) : kCardBgDark));
+            target->FillRoundedRectangle(D2D1::RoundedRect(rect, 5.0f, 5.0f), brush);
+            std::wstring label = adapter.name.empty() ? adapter.guid_text : adapter.name;
+            if (!adapter.status.empty()) label += L" \u00B7 " + adapter.status;
+            draw_text(target, brush, small_left, label,
+                      D2D1::RectF(rect.left + 8.0f, rect.top + 2.0f, rect.right - 6.0f,
+                                  rect.bottom - 2.0f),
+                      selected ? kText : kTextSecondary);
+        }
+        draw_button(target, brush, button_format, page.adapter_list_prev, L"Prev",
+                    offset > 0, hot == DashboardControl::DnsAdapterListPrev,
+                    pressed == DashboardControl::DnsAdapterListPrev, kCardBgDark, kBorder,
+                    kBluePressed);
+        draw_button(target, brush, button_format, page.adapter_list_next, L"Next",
+                    offset + kDnsAdapterDropdownRows < total,
+                    hot == DashboardControl::DnsAdapterListNext,
+                    pressed == DashboardControl::DnsAdapterListNext, kCardBgDark, kBorder,
+                    kBluePressed);
+    }
+
+    // Explicit confirmation overlay for DNS changes.
+    if (state.confirmation.active) {
+        brush->SetColor(D2D1::ColorF(0x000000, 0.45f));
+        target->FillRectangle(D2D1::RectF(0.0f, kStatusTop, target->GetSize().width,
+                                          target->GetSize().height),
+                              brush);
+        draw_card(target, brush, page.confirmation_card, kCardBg, pal().focus_ring, 12.0f);
+        const float left = page.confirmation_card.left + 20.0f;
+        const float right = page.confirmation_card.right - 20.0f;
+        draw_text(target, brush, section_format,
+                  state.confirmation.restore ? L"CONFIRM DNS RESTORE" : L"CONFIRM DNS CHANGE",
+                  D2D1::RectF(left, page.confirmation_card.top + 14.0f, right,
+                              page.confirmation_card.top + 34.0f),
+                  kTextSecondary);
+        const auto& confirm = state.confirmation;
+        draw_text(target, brush, small_bold_left, L"Adapter: " + confirm.adapter_name,
+                  D2D1::RectF(left, page.confirmation_card.top + 42.0f, right,
+                              page.confirmation_card.top + 60.0f),
+                  kText);
+        draw_text(target, brush, small_left, L"Protocol: " + confirm.protocols,
+                  D2D1::RectF(left, page.confirmation_card.top + 64.0f, right,
+                              page.confirmation_card.top + 82.0f),
+                  kTextSecondary);
+        draw_text(target, brush, small_left, L"New DNS: " + confirm.new_servers,
+                  D2D1::RectF(left, page.confirmation_card.top + 86.0f, right,
+                              page.confirmation_card.top + 104.0f),
+                  kText);
+        draw_text(target, brush, small_left, L"Previous DNS: " + confirm.previous_servers,
+                  D2D1::RectF(left, page.confirmation_card.top + 108.0f, right,
+                              page.confirmation_card.top + 126.0f),
+                  kTextSecondary);
+        std::wstring note = L"This changes only the listed protocol on the selected adapter.";
+        UINT32 note_color = kTextMuted;
+        if (!confirm.warning.empty()) {
+            note = confirm.warning;
+            note_color = kOrange;
+        }
+        draw_text(target, brush, wrap_format, note,
+                  D2D1::RectF(left, page.confirmation_card.top + 132.0f, right,
+                              page.confirmation_card.bottom - 56.0f),
+                  note_color);
+        draw_button(target, brush, button_format, page.confirm_cancel_button, L"Cancel", true,
+                    hot == DashboardControl::DnsConfirmCancel,
+                    pressed == DashboardControl::DnsConfirmCancel, kCardBgDark, kBorder,
+                    kBluePressed);
+        draw_button(target, brush, button_format, page.confirm_apply_button,
+                    state.confirmation.restore ? L"Confirm Restore" : L"Confirm Apply", true,
+                    hot == DashboardControl::DnsConfirmApply,
+                    pressed == DashboardControl::DnsConfirmApply, kRed, kRedHover, kRedPressed);
+    }
+
+    // Custom entry form overlay.
+    if (state.form.open) {
+        brush->SetColor(D2D1::ColorF(0x000000, 0.45f));
+        target->FillRectangle(D2D1::RectF(0.0f, kStatusTop, target->GetSize().width,
+                                          target->GetSize().height),
+                              brush);
+        draw_card(target, brush, page.form_card, kCardBg, pal().focus_ring, 12.0f);
+        const float left = page.form_card.left + 20.0f;
+        const float right = page.form_card.right - 20.0f;
+        draw_text(target, brush, section_format,
+                  state.form.editing ? L"EDIT DNS ENTRY" : L"ADD DNS ENTRY",
+                  D2D1::RectF(left, page.form_card.top + 14.0f, right, page.form_card.top + 34.0f),
+                  kTextSecondary);
+        draw_text(target, brush, small_bold_left, L"NAME",
+                  D2D1::RectF(left, page.form_name_field.top - 18.0f, right,
+                              page.form_name_field.top - 2.0f),
+                  kTextMuted);
+        draw_input(target, brush, input_format, page.form_name_field, state.form.name,
+                   L"e.g. Office DNS", state.form.focus == 1, true);
+        draw_text(target, brush, small_bold_left, L"PRIMARY DNS ADDRESS",
+                  D2D1::RectF(left, page.form_primary_field.top - 18.0f, right,
+                              page.form_primary_field.top - 2.0f),
+                  kTextMuted);
+        draw_input(target, brush, input_format, page.form_primary_field, state.form.primary,
+                   state.form.protocol == DnsProtocol::Ipv6 ? L"e.g. 2001:4860:4860::8888"
+                                                             : L"e.g. 1.1.1.1",
+                   state.form.focus == 2, true);
+        draw_text(target, brush, small_bold_left, L"SECONDARY DNS ADDRESS (OPTIONAL)",
+                  D2D1::RectF(left, page.form_secondary_field.top - 18.0f, right,
+                              page.form_secondary_field.top - 2.0f),
+                  kTextMuted);
+        draw_input(target, brush, input_format, page.form_secondary_field, state.form.secondary,
+                   L"Leave empty for one address", state.form.focus == 3, true);
+        draw_button(target, brush, button_format, page.form_protocol_ipv4, L"IPv4", true,
+                    hot == DashboardControl::DnsFormProtocolIpv4,
+                    pressed == DashboardControl::DnsFormProtocolIpv4,
+                    state.form.protocol == DnsProtocol::Ipv4 ? kBlue : kCardBgDark,
+                    state.form.protocol == DnsProtocol::Ipv4 ? kBlueHover : kBorder, kBluePressed);
+        draw_button(target, brush, button_format, page.form_protocol_ipv6, L"IPv6", true,
+                    hot == DashboardControl::DnsFormProtocolIpv6,
+                    pressed == DashboardControl::DnsFormProtocolIpv6,
+                    state.form.protocol == DnsProtocol::Ipv6 ? kBlue : kCardBgDark,
+                    state.form.protocol == DnsProtocol::Ipv6 ? kBlueHover : kBorder, kBluePressed);
+        if (!state.form.error.empty()) {
+            draw_text(target, brush, wrap_format, state.form.error,
+                      D2D1::RectF(left, page.form_protocol_ipv4.bottom + 8.0f,
+                                  page.form_cancel_button.left - 10.0f,
+                                  page.form_card.bottom - 56.0f),
+                      pal().danger_text);
+        }
+        draw_button(target, brush, button_format, page.form_cancel_button, L"Cancel", true,
+                    hot == DashboardControl::DnsFormCancel, pressed == DashboardControl::DnsFormCancel,
+                    kCardBgDark, kBorder, kBluePressed);
+        draw_button(target, brush, button_format, page.form_save_button,
+                    state.form.editing ? L"Save Changes" : L"Add DNS Entry", true,
+                    hot == DashboardControl::DnsFormSave, pressed == DashboardControl::DnsFormSave,
+                    kBlue, kBlueHover, kBluePressed);
+    }
+}
+
+DashboardHit dns_hit_test(float x_dip, float y_dip, const DnsPageLayout& page,
+                          const DnsUiState& state) noexcept {
+    auto inside = [&](const D2D1_RECT_F& rect) {
+        return x_dip >= rect.left && x_dip <= rect.right && y_dip >= rect.top && y_dip <= rect.bottom;
+    };
+    auto hit = [](DashboardControl control, std::size_t index = 0) {
+        return DashboardHit{control, index};
+    };
+    if (state.confirmation.active) {
+        if (inside(page.confirm_apply_button)) return hit(DashboardControl::DnsConfirmApply);
+        if (inside(page.confirm_cancel_button)) return hit(DashboardControl::DnsConfirmCancel);
+        return DashboardHit{};
+    }
+    if (state.form.open) {
+        if (inside(page.form_name_field)) return hit(DashboardControl::DnsFormName);
+        if (inside(page.form_primary_field)) return hit(DashboardControl::DnsFormPrimary);
+        if (inside(page.form_secondary_field)) return hit(DashboardControl::DnsFormSecondary);
+        if (inside(page.form_protocol_ipv4)) return hit(DashboardControl::DnsFormProtocolIpv4);
+        if (inside(page.form_protocol_ipv6)) return hit(DashboardControl::DnsFormProtocolIpv6);
+        if (inside(page.form_save_button)) return hit(DashboardControl::DnsFormSave);
+        if (inside(page.form_cancel_button)) return hit(DashboardControl::DnsFormCancel);
+        return DashboardHit{};
+    }
+    const bool controls_enabled = !state.operation_busy;
+    if (state.adapter_dropdown_open) {
+        const std::size_t total = state.adapters.size();
+        const std::size_t offset =
+            total > 0 ? std::min(state.adapter_dropdown_offset, total - 1) : 0;
+        const std::size_t visible =
+            total > offset ? std::min(kDnsAdapterDropdownRows, total - offset) : 0;
+        for (std::size_t row = 0; row < visible; ++row) {
+            if (inside(page.adapter_rows[row])) return hit(DashboardControl::DnsAdapterRow, offset + row);
+        }
+        if (offset > 0 && inside(page.adapter_list_prev)) return hit(DashboardControl::DnsAdapterListPrev);
+        if (offset + kDnsAdapterDropdownRows < total && inside(page.adapter_list_next)) {
+            return hit(DashboardControl::DnsAdapterListNext);
+        }
+    }
+    if (!controls_enabled) return DashboardHit{};
+    if (inside(page.refresh_button) && !state.adapters_loading) return hit(DashboardControl::DnsRefreshAdapters);
+    if (inside(page.restore_button) && dns_has_adapter(state) &&
+        (state.has_rollback_ipv4 || state.has_rollback_ipv6)) {
+        return hit(DashboardControl::DnsRestorePrevious);
+    }
+    if (inside(page.flush_button) && !state.flush_busy) return hit(DashboardControl::DnsFlush);
+    if (inside(page.adapter_selector) && !state.adapters.empty()) return hit(DashboardControl::DnsAdapterSelector);
+    const std::array<DashboardControl, 5> filters{
+        DashboardControl::DnsCatalogFilter, DashboardControl::DnsCatalogFilter,
+        DashboardControl::DnsCatalogFilter, DashboardControl::DnsCatalogFilter,
+        DashboardControl::DnsCatalogFilter};
+    for (std::size_t i = 0; i < filters.size(); ++i) {
+        if (inside(page.category_buttons[i])) return hit(DashboardControl::DnsCatalogFilter, i);
+    }
+    for (std::size_t i = 0; i < 3; ++i) {
+        if (inside(page.protocol_buttons[i])) return hit(DashboardControl::DnsProtocolFilter, i);
+    }
+    if (inside(page.search_field)) return hit(DashboardControl::DnsSearchField);
+    if (!state.search.empty() && inside(page.search_clear)) return hit(DashboardControl::DnsSearchClear);
+    const std::size_t page_index = dns_catalog_page(state);
+    const std::size_t first = page_index * dns_catalog_page_size;
+    const std::size_t visible =
+        state.catalog_rows.size() > first
+            ? std::min(dns_catalog_page_size, state.catalog_rows.size() - first)
+            : 0;
+    for (std::size_t row = 0; row < visible; ++row) {
+        if (inside(page.catalog_rows[row])) return hit(DashboardControl::DnsCatalogRow, first + row);
+    }
+    const std::size_t page_count = dns_catalog_page_count(state);
+    if (page_index > 0 && inside(page.catalog_prev)) return hit(DashboardControl::DnsCatalogPrev);
+    if (page_index + 1 < page_count && inside(page.catalog_next)) return hit(DashboardControl::DnsCatalogNext);
+    if (inside(page.add_button)) return hit(DashboardControl::DnsCatalogAdd);
+    if (!state.selected_catalog_id.empty() && inside(page.edit_button)) return hit(DashboardControl::DnsCatalogEdit);
+    if (!state.selected_catalog_id.empty() && inside(page.delete_button)) return hit(DashboardControl::DnsCatalogDelete);
+    if (inside(page.restore_builtins_button)) return hit(DashboardControl::DnsCatalogRestoreBuiltins);
+    const bool adapter_ready = dns_has_adapter(state);
+    if (adapter_ready && inside(page.ipv4_auto_button)) return hit(DashboardControl::DnsIpv4Automatic);
+    if (adapter_ready && dns_selection_ready(state.ipv4_selection) && inside(page.ipv4_apply_button)) {
+        return hit(DashboardControl::DnsIpv4Apply);
+    }
+    if (adapter_ready && inside(page.ipv6_auto_button)) return hit(DashboardControl::DnsIpv6Automatic);
+    if (adapter_ready && dns_selection_ready(state.ipv6_selection) && inside(page.ipv6_apply_button)) {
+        return hit(DashboardControl::DnsIpv6Apply);
+    }
+    if (adapter_ready && dns_selection_ready(state.ipv4_selection) &&
+        dns_selection_ready(state.ipv6_selection) && inside(page.apply_both_button)) {
+        return hit(DashboardControl::DnsApplyBoth);
+    }
+    return DashboardHit{};
+}
+
+std::vector<DashboardHit> dns_focusable_controls(const DnsPageLayout& page,
+                                                 const DnsUiState& state) {
+    std::vector<DashboardHit> controls;
+    auto add = [&](DashboardControl control, std::size_t index = 0) {
+        controls.push_back(DashboardHit{control, index});
+    };
+    if (state.confirmation.active) {
+        add(DashboardControl::DnsConfirmApply);
+        add(DashboardControl::DnsConfirmCancel);
+        return controls;
+    }
+    if (state.form.open) {
+        add(DashboardControl::DnsFormName);
+        add(DashboardControl::DnsFormPrimary);
+        add(DashboardControl::DnsFormSecondary);
+        add(DashboardControl::DnsFormProtocolIpv4);
+        add(DashboardControl::DnsFormProtocolIpv6);
+        add(DashboardControl::DnsFormSave);
+        add(DashboardControl::DnsFormCancel);
+        return controls;
+    }
+    const bool enabled = !state.operation_busy;
+    if (!enabled) return controls;
+    add(DashboardControl::DnsRefreshAdapters);
+    if (dns_has_adapter(state) && (state.has_rollback_ipv4 || state.has_rollback_ipv6)) {
+        add(DashboardControl::DnsRestorePrevious);
+    }
+    if (!state.flush_busy) add(DashboardControl::DnsFlush);
+    if (!state.adapters.empty()) add(DashboardControl::DnsAdapterSelector);
+    if (state.adapter_dropdown_open) {
+        const std::size_t total = state.adapters.size();
+        const std::size_t offset =
+            total > 0 ? std::min(state.adapter_dropdown_offset, total - 1) : 0;
+        const std::size_t visible =
+            total > offset ? std::min(kDnsAdapterDropdownRows, total - offset) : 0;
+        for (std::size_t row = 0; row < visible; ++row) {
+            add(DashboardControl::DnsAdapterRow, offset + row);
+        }
+        if (offset > 0) add(DashboardControl::DnsAdapterListPrev);
+        if (offset + kDnsAdapterDropdownRows < total) add(DashboardControl::DnsAdapterListNext);
+    }
+    for (std::size_t i = 0; i < 5; ++i) add(DashboardControl::DnsCatalogFilter, i);
+    for (std::size_t i = 0; i < 3; ++i) add(DashboardControl::DnsProtocolFilter, i);
+    add(DashboardControl::DnsSearchField);
+    if (!state.search.empty()) add(DashboardControl::DnsSearchClear);
+    const std::size_t page_index = dns_catalog_page(state);
+    const std::size_t first = page_index * dns_catalog_page_size;
+    const std::size_t visible =
+        state.catalog_rows.size() > first
+            ? std::min(dns_catalog_page_size, state.catalog_rows.size() - first)
+            : 0;
+    for (std::size_t row = 0; row < visible; ++row) {
+        add(DashboardControl::DnsCatalogRow, first + row);
+    }
+    const std::size_t page_count = dns_catalog_page_count(state);
+    if (page_index > 0) add(DashboardControl::DnsCatalogPrev);
+    if (page_index + 1 < page_count) add(DashboardControl::DnsCatalogNext);
+    add(DashboardControl::DnsCatalogAdd);
+    if (!state.selected_catalog_id.empty()) {
+        add(DashboardControl::DnsCatalogEdit);
+        add(DashboardControl::DnsCatalogDelete);
+    }
+    add(DashboardControl::DnsCatalogRestoreBuiltins);
+    const bool adapter_ready = dns_has_adapter(state);
+    if (adapter_ready) {
+        add(DashboardControl::DnsIpv4Automatic);
+        if (dns_selection_ready(state.ipv4_selection)) add(DashboardControl::DnsIpv4Apply);
+        add(DashboardControl::DnsIpv6Automatic);
+        if (dns_selection_ready(state.ipv6_selection)) add(DashboardControl::DnsIpv6Apply);
+        if (dns_selection_ready(state.ipv4_selection) && dns_selection_ready(state.ipv6_selection)) {
+            add(DashboardControl::DnsApplyBoth);
+        }
+    }
+    (void)page;
+    return controls;
+}
+
+std::optional<D2D1_RECT_F> dns_control_focus_rect(DashboardControl control, std::size_t index,
+                                                  const DnsPageLayout& page,
+                                                  const DnsUiState& state) noexcept {
+    switch (control) {
+    case DashboardControl::DnsAdapterSelector: return page.adapter_selector;
+    case DashboardControl::DnsAdapterRow: {
+        const std::size_t total = state.adapters.size();
+        const std::size_t offset =
+            total > 0 ? std::min(state.adapter_dropdown_offset, total - 1) : 0;
+        if (index >= offset && index < offset + kDnsAdapterDropdownRows &&
+            index - offset < page.adapter_rows.size()) {
+            return page.adapter_rows[index - offset];
+        }
+        return std::nullopt;
+    }
+    case DashboardControl::DnsAdapterListPrev: return page.adapter_list_prev;
+    case DashboardControl::DnsAdapterListNext: return page.adapter_list_next;
+    case DashboardControl::DnsRefreshAdapters: return page.refresh_button;
+    case DashboardControl::DnsRestorePrevious: return page.restore_button;
+    case DashboardControl::DnsFlush: return page.flush_button;
+    case DashboardControl::DnsCatalogFilter:
+        return index < page.category_buttons.size()
+                   ? std::optional<D2D1_RECT_F>(page.category_buttons[index])
+                   : std::nullopt;
+    case DashboardControl::DnsProtocolFilter:
+        return index < page.protocol_buttons.size()
+                   ? std::optional<D2D1_RECT_F>(page.protocol_buttons[index])
+                   : std::nullopt;
+    case DashboardControl::DnsSearchField: return page.search_field;
+    case DashboardControl::DnsSearchClear: return page.search_clear;
+    case DashboardControl::DnsCatalogRow: {
+        const std::size_t page_index = dns_catalog_page(state);
+        const std::size_t first = page_index * dns_catalog_page_size;
+        if (index >= first && index - first < page.catalog_rows.size()) {
+            return page.catalog_rows[index - first];
+        }
+        return std::nullopt;
+    }
+    case DashboardControl::DnsCatalogPrev: return page.catalog_prev;
+    case DashboardControl::DnsCatalogNext: return page.catalog_next;
+    case DashboardControl::DnsCatalogAdd: return page.add_button;
+    case DashboardControl::DnsCatalogEdit: return page.edit_button;
+    case DashboardControl::DnsCatalogDelete: return page.delete_button;
+    case DashboardControl::DnsCatalogRestoreBuiltins: return page.restore_builtins_button;
+    case DashboardControl::DnsIpv4Automatic: return page.ipv4_auto_button;
+    case DashboardControl::DnsIpv4Apply: return page.ipv4_apply_button;
+    case DashboardControl::DnsIpv6Automatic: return page.ipv6_auto_button;
+    case DashboardControl::DnsIpv6Apply: return page.ipv6_apply_button;
+    case DashboardControl::DnsApplyBoth: return page.apply_both_button;
+    case DashboardControl::DnsConfirmApply: return page.confirm_apply_button;
+    case DashboardControl::DnsConfirmCancel: return page.confirm_cancel_button;
+    case DashboardControl::DnsFormName: return page.form_name_field;
+    case DashboardControl::DnsFormPrimary: return page.form_primary_field;
+    case DashboardControl::DnsFormSecondary: return page.form_secondary_field;
+    case DashboardControl::DnsFormProtocolIpv4: return page.form_protocol_ipv4;
+    case DashboardControl::DnsFormProtocolIpv6: return page.form_protocol_ipv6;
+    case DashboardControl::DnsFormSave: return page.form_save_button;
+    case DashboardControl::DnsFormCancel: return page.form_cancel_button;
+    default: return std::nullopt;
+    }
+}
+
 std::optional<D2D1_RECT_F> control_focus_rect(DashboardControl control, std::size_t index,
                                                float width, float height, const DashboardModel& model,
                                                const DashboardUiState& ui,
@@ -2481,6 +3414,7 @@ std::optional<D2D1_RECT_F> control_focus_rect(DashboardControl control, std::siz
     case DashboardControl::ViewHistory: return layout.nav_history;
     case DashboardControl::ViewQuality: return layout.nav_quality;
     case DashboardControl::ViewTargets: return layout.nav_targets;
+    case DashboardControl::ViewDns: return layout.nav_dns;
     case DashboardControl::ViewSettings: return layout.nav_settings;
     default: break;
     }
@@ -2524,6 +3458,10 @@ std::optional<D2D1_RECT_F> control_focus_rect(DashboardControl control, std::siz
         if (control == DashboardControl::TargetsDelete) return page.delete_button;
         if (control == DashboardControl::TargetsSave) return page.save_button;
         break;
+    }
+    case DashboardViewMode::Dns: {
+        const DnsPageLayout page = compute_dns_layout(width, height);
+        return dns_control_focus_rect(control, index, page, ui.dns);
     }
     case DashboardViewMode::Settings: {
         const SettingsPageLayout page = compute_settings_layout(width, height);
@@ -2705,6 +3643,7 @@ HRESULT DashboardView::render(GraphicsResources& graphics, const DashboardModel&
             if (view == DashboardViewMode::History) subtitle = L"History & Trends";
             if (view == DashboardViewMode::Quality) subtitle = L"Internet Quality";
             if (view == DashboardViewMode::Targets) subtitle = L"Target Management";
+            if (view == DashboardViewMode::Dns) subtitle = L"DNS Manager";
             if (view == DashboardViewMode::Settings) subtitle = L"Settings";
             draw_text(rt, br, small_left_format_, subtitle,
                       D2D1::RectF(kMargin + 14.0f, 36.0f, layout.state_pill.left - 10.0f, 56.0f),
@@ -2728,6 +3667,9 @@ HRESULT DashboardView::render(GraphicsResources& graphics, const DashboardModel&
             draw_nav_item(rt, br, button_format_, layout.nav_targets, L"Targets",
                           view == DashboardViewMode::Targets, hot == DashboardControl::ViewTargets,
                           pressed == DashboardControl::ViewTargets);
+            draw_nav_item(rt, br, button_format_, layout.nav_dns, L"DNS",
+                          view == DashboardViewMode::Dns, hot == DashboardControl::ViewDns,
+                          pressed == DashboardControl::ViewDns);
             draw_nav_item(rt, br, button_format_, layout.nav_settings, L"Settings",
                           view == DashboardViewMode::Settings, hot == DashboardControl::ViewSettings,
                           pressed == DashboardControl::ViewSettings);
@@ -2774,6 +3716,11 @@ HRESULT DashboardView::render(GraphicsResources& graphics, const DashboardModel&
                                   small_bold_left_format_, small_bold_right_format_, button_format_,
                                   small_wrap_left_format_, input_format_, page, model, ui, targets,
                                   hot, pressed);
+            } else if (view == DashboardViewMode::Dns) {
+                const DnsPageLayout page = compute_dns_layout(width, height);
+                draw_dns_view(rt, br, section_format_, small_left_format_, small_right_format_,
+                              small_bold_left_format_, button_format_, small_wrap_left_format_,
+                              input_format_, page, ui.dns, hot, pressed);
             } else {
                 const SettingsPageLayout page = compute_settings_layout(width, height);
                 draw_settings_view(rt, br, section_format_, small_left_format_,
@@ -2822,6 +3769,7 @@ DashboardHit DashboardView::hit_test(float x_dip, float y_dip, float width_dip, 
     if (inside(layout.nav_history)) return hit(DashboardControl::ViewHistory);
     if (inside(layout.nav_quality)) return hit(DashboardControl::ViewQuality);
     if (inside(layout.nav_targets)) return hit(DashboardControl::ViewTargets);
+    if (inside(layout.nav_dns)) return hit(DashboardControl::ViewDns);
     if (inside(layout.nav_settings)) return hit(DashboardControl::ViewSettings);
     if (inside(layout.start_button) && can_start(model, ui)) return hit(DashboardControl::Start);
     if (inside(layout.stop_button) && can_stop(model, ui)) return hit(DashboardControl::Stop);
@@ -2872,6 +3820,9 @@ DashboardHit DashboardView::hit_test(float x_dip, float y_dip, float width_dip, 
         if (inside(page.enabled_box)) return hit(DashboardControl::TargetEnabled);
         if (!targets.edit_id.empty() && inside(page.delete_button)) return hit(DashboardControl::TargetsDelete);
         if (inside(page.save_button)) return hit(DashboardControl::TargetsSave);
+    } else if (history_quality.view == DashboardViewMode::Dns) {
+        const DnsPageLayout page = compute_dns_layout(width_dip, height_dip);
+        return dns_hit_test(x_dip, y_dip, page, ui.dns);
     } else if (history_quality.view == DashboardViewMode::Settings) {
         const SettingsPageLayout page = compute_settings_layout(width_dip, height_dip);
         if (!settings_are_editable(ui, settings)) return DashboardHit{};
@@ -2903,6 +3854,7 @@ std::vector<DashboardHit> DashboardView::focusable_controls(
     add(DashboardControl::ViewHistory);
     add(DashboardControl::ViewQuality);
     add(DashboardControl::ViewTargets);
+    add(DashboardControl::ViewDns);
     add(DashboardControl::ViewSettings);
     if (history_quality.view == DashboardViewMode::Live && !ui.closing && !ui.connection.loading) {
         const Layout layout = compute_layout(width_dip, height_dip, model);
@@ -2944,6 +3896,10 @@ std::vector<DashboardHit> DashboardView::focusable_controls(
             if (!targets.edit_id.empty()) add(DashboardControl::TargetsDelete);
             add(DashboardControl::TargetsSave);
         }
+    } else if (history_quality.view == DashboardViewMode::Dns) {
+        const DnsPageLayout page = compute_dns_layout(width_dip, height_dip);
+        const auto dns_controls = dns_focusable_controls(page, ui.dns);
+        for (const auto& control : dns_controls) controls.push_back(control);
     } else if (history_quality.view == DashboardViewMode::Settings) {
         if (settings_are_editable(ui, settings)) {
             add(DashboardControl::SettingsFieldInterval);

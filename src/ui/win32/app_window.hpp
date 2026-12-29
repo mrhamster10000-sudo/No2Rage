@@ -4,6 +4,9 @@
 #include "monitoring_host.hpp"
 
 #include "mnm/app/connection_info_controller.hpp"
+#include "mnm/app/dns_catalog.hpp"
+#include "mnm/app/dns_controller.hpp"
+#include "mnm/app/dns_manager.hpp"
 #include "mnm/app/history_quality_controller.hpp"
 
 #include <cstddef>
@@ -42,6 +45,22 @@ private:
     void on_host_operation_message();
     void on_connection_info_message();
     void request_connection_info(bool force_refresh);
+    void initialize_dns(const std::filesystem::path& data_directory);
+    void on_dns_message();
+    void request_dns_load(bool force_refresh);
+    void rebuild_dns_catalog_view();
+    void sync_dns_snapshot(const DnsManagerSnapshot& snapshot);
+    void select_dns_catalog_entry(std::size_t filtered_index);
+    void set_dns_automatic(DnsProtocol protocol);
+    void begin_dns_apply(bool ipv4, bool ipv6);
+    void begin_dns_restore_previous();
+    void confirm_dns_change();
+    void cancel_dns_confirmation();
+    void begin_dns_form(bool editing);
+    void save_dns_form();
+    void delete_dns_catalog_entry();
+    void restore_dns_builtins();
+    void request_dns_flush();
     void on_char(WPARAM wparam);
     void on_key_down(WPARAM wparam);
     void on_timer(WPARAM wparam);
@@ -98,6 +117,15 @@ private:
     std::unique_ptr<MonitoringHost> host_;
     std::unique_ptr<HistoryQualityController> history_controller_;
     std::unique_ptr<ConnectionInfoController> connection_controller_;
+    std::unique_ptr<DnsController> dns_controller_;
+    DnsCatalog dns_catalog_;
+    std::shared_ptr<DnsRollbackStore> dns_rollback_store_;
+    std::filesystem::path dns_catalog_path_;
+    std::filesystem::path dns_rollback_path_;
+    std::vector<DnsCatalogEntry> dns_filtered_entries_;
+    DnsApplyPlan dns_pending_plan_;
+    bool dns_pending_restore_ = false;
+    bool dns_requested_once_ = false;
     std::uint64_t history_generation_ = 0;
     std::uint64_t quality_generation_ = 0;
     std::uint64_t connection_generation_ = 0;

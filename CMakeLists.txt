@@ -31,7 +31,7 @@ add_library(mnm_logging STATIC src/infrastructure/logging/logger.cpp)
 target_include_directories(mnm_logging PUBLIC include)
 target_link_libraries(mnm_logging PUBLIC Threads::Threads)
 
-add_library(mnm_application STATIC src/app/application.cpp src/app/live_target_catalog.cpp src/app/probe_runner.cpp src/app/monitor.cpp src/app/monitoring_statistics.cpp src/app/monitoring_display.cpp src/app/alert_engine.cpp src/app/diagnostics_engine.cpp src/app/quality_analysis.cpp src/app/monitoring_session.cpp src/app/history_service.cpp src/app/dashboard_model.cpp src/app/alert_diagnostics_model.cpp src/app/quality_presentation.cpp src/app/history_quality_controller.cpp src/app/gui_settings.cpp src/app/live_presentation.cpp src/app/connection_info.cpp src/app/connection_info_controller.cpp src/app/flag_pack.cpp)
+add_library(mnm_application STATIC src/app/application.cpp src/app/live_target_catalog.cpp src/app/probe_runner.cpp src/app/monitor.cpp src/app/monitoring_statistics.cpp src/app/monitoring_display.cpp src/app/alert_engine.cpp src/app/diagnostics_engine.cpp src/app/quality_analysis.cpp src/app/monitoring_session.cpp src/app/history_service.cpp src/app/dashboard_model.cpp src/app/alert_diagnostics_model.cpp src/app/quality_presentation.cpp src/app/history_quality_controller.cpp src/app/gui_settings.cpp src/app/live_presentation.cpp src/app/connection_info.cpp src/app/connection_info_controller.cpp src/app/flag_pack.cpp src/app/json_lite.cpp src/app/dns_address.cpp src/app/dns_catalog.cpp src/app/dns_manager.cpp src/app/dns_controller.cpp)
 target_include_directories(mnm_application PUBLIC include)
 target_link_libraries(mnm_application PRIVATE mnm_core mnm_logging)
 
@@ -59,13 +59,14 @@ if(WIN32)
         src/ui/win32/graphics_resources.cpp
         src/ui/win32/monitoring_host.cpp
         src/infrastructure/winhttp_client.cpp
+        src/infrastructure/windows_dns.cpp
         src/ui/win32/resources.rc
     )
     target_include_directories(mnm_gui_app PRIVATE src/ui/win32)
     target_compile_definitions(mnm_gui_app PRIVATE
         UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00 WINVER=0x0A00
     )
-    target_link_libraries(mnm_gui_app PRIVATE mnm_application d2d1 dwrite user32 winhttp windowscodecs ole32)
+    target_link_libraries(mnm_gui_app PRIVATE mnm_application d2d1 dwrite user32 winhttp windowscodecs ole32 iphlpapi shell32 advapi32)
     if(MSVC)
         # The manifest is embedded by resources.rc; suppress the linker's
         # separate default manifest so CVTRES does not see duplicate ID 1.

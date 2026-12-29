@@ -7,6 +7,7 @@
 #include "mnm/app/gui_settings.hpp"
 #include "mnm/app/history_quality_controller.hpp"
 #include "mnm/app/live_presentation.hpp"
+#include "dns_view_state.hpp"
 
 #include <dwrite.h>
 
@@ -63,9 +64,11 @@ struct DashboardUiState {
     std::map<std::string, std::uint32_t, std::less<>> target_colors;
     // Public connection card on the Live view (async lookup, manual refresh).
     ConnectionInfoUiState connection;
+    // DNS manager page state (catalog, adapter selection, apply/flush states).
+    DnsUiState dns;
 };
 
-enum class DashboardViewMode { Live, History, Quality, Targets, Settings };
+enum class DashboardViewMode { Live, History, Quality, Targets, Dns, Settings };
 
 struct HistoryQualityUiState {
     DashboardViewMode view = DashboardViewMode::Live;
@@ -118,6 +121,7 @@ enum class DashboardControl {
     ViewHistory,
     ViewQuality,
     ViewTargets,
+    ViewDns,
     ViewSettings,
     HistoryPrev,
     HistoryNext,
@@ -151,7 +155,39 @@ enum class DashboardControl {
     SettingsThemeDark,
     SettingsThemeLight,
     SettingsDefaults,
-    SettingsSave
+    SettingsSave,
+    DnsAdapterSelector,
+    DnsAdapterRow,
+    DnsAdapterListPrev,
+    DnsAdapterListNext,
+    DnsRefreshAdapters,
+    DnsRestorePrevious,
+    DnsFlush,
+    DnsCatalogFilter,
+    DnsProtocolFilter,
+    DnsSearchField,
+    DnsSearchClear,
+    DnsCatalogRow,
+    DnsCatalogPrev,
+    DnsCatalogNext,
+    DnsCatalogAdd,
+    DnsCatalogEdit,
+    DnsCatalogDelete,
+    DnsCatalogRestoreBuiltins,
+    DnsIpv4Automatic,
+    DnsIpv4Apply,
+    DnsIpv6Automatic,
+    DnsIpv6Apply,
+    DnsApplyBoth,
+    DnsConfirmApply,
+    DnsConfirmCancel,
+    DnsFormName,
+    DnsFormPrimary,
+    DnsFormSecondary,
+    DnsFormProtocolIpv4,
+    DnsFormProtocolIpv6,
+    DnsFormSave,
+    DnsFormCancel
 };
 
 struct DashboardHit {

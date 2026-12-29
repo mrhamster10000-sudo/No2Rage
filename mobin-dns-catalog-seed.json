@@ -1,0 +1,3071 @@
+{
+  "schemaVersion": 1,
+  "catalog": "MOBIN Network Monitor built-in DNS catalog seed",
+  "provenance": {
+    "files": [
+      {
+        "name": "DnsJumper.ini",
+        "generated": "2020-03-17",
+        "encoding": "UTF-16LE"
+      },
+      {
+        "name": "20241114_124710_DNS_LIST.ini",
+        "generated": "2024-11-14",
+        "encoding": "UTF-16LE"
+      }
+    ],
+    "rawEntriesParsed": 160,
+    "uniqueEntries": 84,
+    "deduplication": "Exact match on IP version, category, primary and secondary address; both source occurrences retained.",
+    "important": "Addresses are imported from user-provided lists and have not been independently checked for current availability, ownership, security, filtering behavior, or speed. The sourceFlag field is preserved as source metadata and must not be interpreted as runtime selection or an active adapter setting."
+  },
+  "groups": [
+    {
+      "id": "default",
+      "label": "General"
+    },
+    {
+      "id": "family",
+      "label": "Family"
+    },
+    {
+      "id": "secure",
+      "label": "Secure"
+    }
+  ],
+  "entries": [
+    {
+      "id": "v4-default-ea21a4ae3e",
+      "name": "AU - Cloudflare",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "1.1.1.1",
+      "secondary": "1.0.0.1",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 40
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 15
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "1.1.1.1",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "1.0.0.1",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-657c9ff406",
+      "name": "ES - puntCAT",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "109.69.8.51",
+      "secondary": null,
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 62
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 37
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "109.69.8.51",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-c2dd4ba2ad",
+      "name": "US - Neustar 1",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "156.154.70.1",
+      "secondary": "156.154.71.1",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 65
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 40
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "156.154.70.1",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "156.154.71.1",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-072779986f",
+      "name": "US - Comodo",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "156.154.70.22",
+      "secondary": "156.154.71.22",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 49
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 24
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "156.154.70.22",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "156.154.71.22",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-9a707db3cf",
+      "name": "US - Neustar 2",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "156.154.70.5",
+      "secondary": "156.154.71.5",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 66
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 41
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "156.154.70.5",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "156.154.71.5",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-30865da1cf",
+      "name": "هاست ایران",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "172.29.2.100",
+      "secondary": "172.29.0.100",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 30
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 5
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "172.29.2.100",
+          "isGlobal": false,
+          "isPrivate": true,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "172.29.0.100",
+          "isGlobal": false,
+          "isPrivate": true,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-54cf108093",
+      "name": "RU - AdGuard",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "176.103.130.130",
+      "secondary": "176.103.130.131",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 67
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 42
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "176.103.130.130",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "176.103.130.131",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-1a863e18c3",
+      "name": "IR - Shecan",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "178.22.122.100",
+      "secondary": "185.51.200.2",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 33
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 8
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "178.22.122.100",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "185.51.200.2",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-716f93d258",
+      "name": "آدرس شکن حرفه‌ای",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "178.22.122.101",
+      "secondary": "185.51.200.1",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 74
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "178.22.122.101",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "185.51.200.1",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-1dfcf4355c",
+      "name": "pubg",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "185.231.156.122",
+      "secondary": "10.202.10.11",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 31
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 6
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "185.231.156.122",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "10.202.10.11",
+          "isGlobal": false,
+          "isPrivate": true,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-31e3239893",
+      "name": "PORN ABP",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "185.235.197.111",
+      "secondary": null,
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 76
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "185.235.197.111",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-0fcd1adab9",
+      "name": "IR - Begzar",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "185.55.226.26",
+      "secondary": "185.55.225.25",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 34
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 9
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "185.55.226.26",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "185.55.225.25",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-54ed1bab0a",
+      "name": "RU - Safe DNS",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "195.46.39.39",
+      "secondary": "195.46.39.40",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 54
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 29
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "195.46.39.39",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "195.46.39.40",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-f6ed8fa973",
+      "name": "GB - Orange DNS",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "195.92.195.94",
+      "secondary": "195.92.195.95",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 60
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 35
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "195.92.195.94",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "195.92.195.95",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-3d82509d70",
+      "name": "US - Norton DNS",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "198.153.192.1",
+      "secondary": "198.153.194.1",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 48
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 23
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "198.153.192.1",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "198.153.194.1",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-e4197deb64",
+      "name": "US - Sprintlink",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "199.2.252.10",
+      "secondary": "204.97.212.10",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 57
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 32
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "199.2.252.10",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "204.97.212.10",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-16754e6abd",
+      "name": "US - Norton ConnectSafe Basic",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "199.85.126.10",
+      "secondary": "199.85.127.10",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 41
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 16
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "199.85.126.10",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "199.85.127.10",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-623b9c0b15",
+      "name": "US - UltraDNS",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "204.69.234.1",
+      "secondary": "204.74.101.1",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 58
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 33
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "204.69.234.1",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "204.74.101.1",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-5bb0531338",
+      "name": "US - Sprint",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "204.97.212.10",
+      "secondary": "204.117.214.10",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 52
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 27
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "204.97.212.10",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "204.117.214.10",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-eafab3d784",
+      "name": "US - Qwest",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "205.171.3.65",
+      "secondary": "205.171.2.65",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 51
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 26
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "205.171.3.65",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "205.171.2.65",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-677fc65dd5",
+      "name": "US - OpenDNS - 2",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "208.67.222.220",
+      "secondary": "208.67.220.222",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 38
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 13
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "208.67.222.220",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "208.67.220.222",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-6db4b65689",
+      "name": "US - OpenDNS",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "208.67.222.222",
+      "secondary": "208.67.220.220",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 37
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 12
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "208.67.222.222",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "208.67.220.220",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-6dbe92375f",
+      "name": "US - Level 3 - A",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "209.244.0.3",
+      "secondary": "209.244.0.4",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 42
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 17
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "209.244.0.3",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "209.244.0.4",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-cfdbd8506c",
+      "name": "GB - Zen Internet",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "212.23.8.1",
+      "secondary": "212.23.3.1",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 59
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 34
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "212.23.8.1",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "212.23.3.1",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-d12455c1fd",
+      "name": "US - Dyn",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "216.146.35.35",
+      "secondary": "216.146.36.36",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 47
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 22
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "216.146.35.35",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "216.146.36.36",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-f083f93baf",
+      "name": "AT - FreeDNS",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "37.235.1.174",
+      "secondary": "37.235.1.177",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 56
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 31
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "37.235.1.174",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "37.235.1.177",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-a56d19610b",
+      "name": "US - Level 3 - B",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "4.2.2.1",
+      "secondary": "4.2.2.2",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 43
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 18
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "4.2.2.1",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "4.2.2.2",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-226f8bf4ba",
+      "name": "US - Level 3 - C",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "4.2.2.3",
+      "secondary": "4.2.2.4",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 44
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 19
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "4.2.2.3",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "4.2.2.4",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-8010f80e98",
+      "name": "US - Level 3 - D",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "4.2.2.5",
+      "secondary": "4.2.2.6",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 45
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 20
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "4.2.2.5",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "4.2.2.6",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-29261ac80a",
+      "name": "ez ping",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "5.200.200.200",
+      "secondary": null,
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 73
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "5.200.200.200",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-f82e65165d",
+      "name": "sakha",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "5.200.200.200",
+      "secondary": "4.2.2.4",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 29
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "5.200.200.200",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "4.2.2.4",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-98cdcebad0",
+      "name": "US - VeriSign Public DNS",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "64.6.64.6",
+      "secondary": "64.6.65.6",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 50
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 25
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "64.6.64.6",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "64.6.65.6",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-7a19b9996d",
+      "name": "US - Hurricane Electric",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "74.82.42.42",
+      "secondary": null,
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 61
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 36
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "74.82.42.42",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-c2e5ec7b93",
+      "name": "RU - Yandex",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "77.88.8.1",
+      "secondary": "77.88.8.8",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 39
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 14
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "77.88.8.1",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "77.88.8.8",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-8bfe5d5ca9",
+      "name": "شسی1ض",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "78.157.34.245",
+      "secondary": "10.30.72.24",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 72
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "78.157.34.245",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "10.30.72.24",
+          "isGlobal": false,
+          "isPrivate": true,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-864b1899ca",
+      "name": "IR - Electro",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "78.157.42.100",
+      "secondary": "78.157.42.101",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 32
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 7
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "78.157.42.100",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "78.157.42.101",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-9a26f240f1",
+      "name": "US - Comodo Secure",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "8.26.56.26",
+      "secondary": "8.20.247.20",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 46
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 21
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "8.26.56.26",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "8.20.247.20",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-ea7475eeac",
+      "name": "US - Google Public DNS",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "8.8.8.8",
+      "secondary": "8.8.4.4",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 36
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 11
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "8.8.8.8",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "8.8.4.4",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-8d1c79c9fd",
+      "name": "FR - FDN",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "80.67.169.12",
+      "secondary": "80.67.169.40",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 64
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 39
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "80.67.169.12",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "80.67.169.40",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-b4eba42979",
+      "name": "NL - Freenom World",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "80.80.80.80",
+      "secondary": "80.80.81.81",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 63
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 38
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "80.80.80.80",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "80.80.81.81",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-ef49f511f6",
+      "name": "DE - DNS WATCH",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "84.200.69.80",
+      "secondary": "84.200.70.40",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 55
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 30
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "84.200.69.80",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "84.200.70.40",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-17372edfec",
+      "name": "IR - Shatel",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "85.15.1.14",
+      "secondary": "85.15.1.15",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 35
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 10
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "85.15.1.14",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "85.15.1.15",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-0313073d7d",
+      "name": "DK - Censurfridns",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "89.233.43.71",
+      "secondary": "91.239.100.100",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 53
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 28
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "89.233.43.71",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "91.239.100.100",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-7d29aff9da",
+      "name": "US - Quad9 No Security",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "9.9.9.10",
+      "secondary": "149.112.112.10",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 69
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 44
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "9.9.9.10",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "149.112.112.10",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-770063ef60",
+      "name": "US - Quad9 Security",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "9.9.9.9",
+      "secondary": "149.112.112.112",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 68
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 43
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "9.9.9.9",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "149.112.112.112",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-47eec2d699",
+      "name": "شلتر",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "94.103.125.157",
+      "secondary": "94.103.125.158",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 71
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "94.103.125.157",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "94.103.125.158",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-da64c01591",
+      "name": "abol",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "94.182.108.39",
+      "secondary": null,
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 75
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "94.182.108.39",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-5864c5f95e",
+      "name": "shelter pooli",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "94.183.166.209",
+      "secondary": "94.183.166.195",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 28
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "94.183.166.209",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "94.183.166.195",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-default-1150e46f1d",
+      "name": "BG - MegaLan",
+      "ipVersion": 4,
+      "category": "default",
+      "primary": "95.111.55.251",
+      "secondary": "95.111.55.250",
+      "sourceFlag": "False",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Default",
+          "line": 70
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Default",
+          "line": 45
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "95.111.55.251",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "95.111.55.250",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-family-a7c6345109",
+      "name": "US - Neustar Family Secure",
+      "ipVersion": 4,
+      "category": "family",
+      "primary": "156.154.70.3",
+      "secondary": "156.154.71.3",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Family",
+          "line": 84
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Family",
+          "line": 53
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "156.154.70.3",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "156.154.71.3",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-family-601ded679a",
+      "name": "US - Neustar Business Secure",
+      "ipVersion": 4,
+      "category": "family",
+      "primary": "156.154.70.4",
+      "secondary": "156.154.71.4",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Family",
+          "line": 85
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Family",
+          "line": 54
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "156.154.70.4",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "156.154.71.4",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-family-d337d93b79",
+      "name": "RU - AdGuard Family",
+      "ipVersion": 4,
+      "category": "family",
+      "primary": "176.103.130.132",
+      "secondary": "176.103.130.134",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Family",
+          "line": 86
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Family",
+          "line": 55
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "176.103.130.132",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "176.103.130.134",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-family-38d6d8035f",
+      "name": "IE - CleanBrowsing Adult Filter",
+      "ipVersion": 4,
+      "category": "family",
+      "primary": "185.228.168.10",
+      "secondary": "185.228.169.11",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Family",
+          "line": 83
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Family",
+          "line": 52
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "185.228.168.10",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "185.228.169.11",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-family-0b6bd4b041",
+      "name": "IE - CleanBrowsing Family",
+      "ipVersion": 4,
+      "category": "family",
+      "primary": "185.228.168.168",
+      "secondary": "185.228.169.168",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Family",
+          "line": 82
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Family",
+          "line": 51
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "185.228.168.168",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "185.228.169.168",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-family-3031154890",
+      "name": "US - Norton ConnectSafe Family",
+      "ipVersion": 4,
+      "category": "family",
+      "primary": "199.85.126.30",
+      "secondary": "199.85.127.30",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Family",
+          "line": 80
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Family",
+          "line": 49
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "199.85.126.30",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "199.85.127.30",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-family-0df100e66e",
+      "name": "US - OpenDNS Family",
+      "ipVersion": 4,
+      "category": "family",
+      "primary": "208.67.222.123",
+      "secondary": "208.67.220.123",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Family",
+          "line": 79
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Family",
+          "line": 48
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "208.67.222.123",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "208.67.220.123",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-family-ed71187c00",
+      "name": "RU - Yandex Family",
+      "ipVersion": 4,
+      "category": "family",
+      "primary": "77.88.8.7",
+      "secondary": "77.88.8.3",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Family",
+          "line": 81
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Family",
+          "line": 50
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "77.88.8.7",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "77.88.8.3",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-secure-4635c1d103",
+      "name": "US - NeustarThreat Protection",
+      "ipVersion": 4,
+      "category": "secure",
+      "primary": "156.154.70.2",
+      "secondary": "156.154.71.2",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Secure",
+          "line": 93
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Secure",
+          "line": 62
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "156.154.70.2",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "156.154.71.2",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-secure-9918289436",
+      "name": "IE - CleanBrowsing Secure",
+      "ipVersion": 4,
+      "category": "secure",
+      "primary": "185.228.168.9",
+      "secondary": "185.228.169.9",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Secure",
+          "line": 92
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Secure",
+          "line": 61
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "185.228.168.9",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "185.228.169.9",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-secure-2cd602f728",
+      "name": "US - Norton ConnectSafe Secure",
+      "ipVersion": 4,
+      "category": "secure",
+      "primary": "199.85.126.20",
+      "secondary": "199.85.127.20",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Secure",
+          "line": 89
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Secure",
+          "line": 58
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "199.85.126.20",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "199.85.127.20",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-secure-31429e67b7",
+      "name": "RU - Yandex Safe",
+      "ipVersion": 4,
+      "category": "secure",
+      "primary": "77.88.8.88",
+      "secondary": "77.88.8.2",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Secure",
+          "line": 90
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Secure",
+          "line": 59
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "77.88.8.88",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "77.88.8.2",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v4-secure-9a26f240f1",
+      "name": "US - Comodo Secure",
+      "ipVersion": 4,
+      "category": "secure",
+      "primary": "8.26.56.26",
+      "secondary": "8.20.247.20",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv4_Secure",
+          "line": 91
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv4_Secure",
+          "line": 60
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "8.26.56.26",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "8.20.247.20",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v6-default-6300db3935",
+      "name": "US - DNS WATCH",
+      "ipVersion": 6,
+      "category": "default",
+      "primary": "2001:1608:10:25::1c04:b12f",
+      "secondary": "2001:1608:10:25::9249:d69b",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv6_Default",
+          "line": 101
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv6_Default",
+          "line": 70
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "2001:1608:10:25::1c04:b12f",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "2001:1608:10:25::9249:d69b",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v6-default-f939369cfb",
+      "name": "US - Cesidian Root",
+      "ipVersion": 6,
+      "category": "default",
+      "primary": "2001:470:6c:521::2",
+      "secondary": "2001:470:6d:521::1",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv6_Default",
+          "line": 100
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv6_Default",
+          "line": 69
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "2001:470:6c:521::2",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "2001:470:6d:521::1",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v6-default-9a2f27406a",
+      "name": "US - Google Public DNS",
+      "ipVersion": 6,
+      "category": "default",
+      "primary": "2001:4860:4860::8888",
+      "secondary": "2001:4860:4860::8844",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv6_Default",
+          "line": 96
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv6_Default",
+          "line": 65
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "2001:4860:4860::8888",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "2001:4860:4860::8844",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v6-default-511c9c0396",
+      "name": "DK - Censurfridns",
+      "ipVersion": 6,
+      "category": "default",
+      "primary": "2001:67c:28a4::",
+      "secondary": "2002:d596:2a92:1:71:53::",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv6_Default",
+          "line": 99
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv6_Default",
+          "line": 68
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "2001:67c:28a4::",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "2002:d596:2a92:1:71:53::",
+          "isGlobal": false,
+          "isPrivate": true,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v6-default-cce7aa5c56",
+      "name": "US - FDN",
+      "ipVersion": 6,
+      "category": "default",
+      "primary": "2001:910:800::12",
+      "secondary": "2001:910:800::40",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv6_Default",
+          "line": 102
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv6_Default",
+          "line": 71
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "2001:910:800::12",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "2001:910:800::40",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v6-default-f8eb8aa406",
+      "name": "AU - Cloudflare",
+      "ipVersion": 6,
+      "category": "default",
+      "primary": "2606:4700:4700::1111",
+      "secondary": "2606:4700:4700::1001",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv6_Default",
+          "line": 103
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv6_Default",
+          "line": 72
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "2606:4700:4700::1111",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "2606:4700:4700::1001",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v6-default-2e5b420ffe",
+      "name": "US - Neustar 1",
+      "ipVersion": 6,
+      "category": "default",
+      "primary": "2610:a1:1018::1",
+      "secondary": "2610:a1:1019::1",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv6_Default",
+          "line": 104
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv6_Default",
+          "line": 73
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "2610:a1:1018::1",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "2610:a1:1019::1",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v6-default-cd274537f7",
+      "name": "US - Neustar 2",
+      "ipVersion": 6,
+      "category": "default",
+      "primary": "2610:a1:1018::5",
+      "secondary": "2610:a1:1019::5",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv6_Default",
+          "line": 105
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv6_Default",
+          "line": 74
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "2610:a1:1018::5",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "2610:a1:1019::5",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v6-default-d38774026d",
+      "name": "US - OpenDNS Sandbox",
+      "ipVersion": 6,
+      "category": "default",
+      "primary": "2620:0:ccc::2",
+      "secondary": "2620:0:ccd::2",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv6_Default",
+          "line": 97
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv6_Default",
+          "line": 66
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "2620:0:ccc::2",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "2620:0:ccd::2",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v6-default-a340a04eec",
+      "name": "US - Quad9 No Security",
+      "ipVersion": 6,
+      "category": "default",
+      "primary": "2620:fe::10",
+      "secondary": "2620:fe::fe:10",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv6_Default",
+          "line": 108
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv6_Default",
+          "line": 77
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "2620:fe::10",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "2620:fe::fe:10",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v6-default-a275a33f5c",
+      "name": "US - Quad9 Security",
+      "ipVersion": 6,
+      "category": "default",
+      "primary": "2620:fe::fe",
+      "secondary": "2620:fe::9",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv6_Default",
+          "line": 107
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv6_Default",
+          "line": 76
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "2620:fe::fe",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "2620:fe::9",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v6-default-215e636c24",
+      "name": "RU - AdGuard",
+      "ipVersion": 6,
+      "category": "default",
+      "primary": "2a00:5a60::ad1:0ff",
+      "secondary": "2a00:5a60::ad2:0ff",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv6_Default",
+          "line": 106
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv6_Default",
+          "line": 75
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "2a00:5a60::ad1:0ff",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "2a00:5a60::ad2:0ff",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v6-default-14b0e2fa4e",
+      "name": "RU - Yandex DNS",
+      "ipVersion": 6,
+      "category": "default",
+      "primary": "2a02:6b8::feed:0ff",
+      "secondary": "2a02:6b8:0:1::feed:0ff",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv6_Default",
+          "line": 98
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv6_Default",
+          "line": 67
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "2a02:6b8::feed:0ff",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "2a02:6b8:0:1::feed:0ff",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v6-family-d5344b500d",
+      "name": "US - Neustar Family Secure",
+      "ipVersion": 6,
+      "category": "family",
+      "primary": "2610:a1:1018::3",
+      "secondary": "2610:a1:1019::3",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv6_Family",
+          "line": 114
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv6_Family",
+          "line": 83
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "2610:a1:1018::3",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "2610:a1:1019::3",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v6-family-2236f5bf15",
+      "name": "US - Neustar Business Secure",
+      "ipVersion": 6,
+      "category": "family",
+      "primary": "2610:a1:1018::4",
+      "secondary": "2610:a1:1019::4",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv6_Family",
+          "line": 115
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv6_Family",
+          "line": 84
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "2610:a1:1018::4",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "2610:a1:1019::4",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v6-family-87db4175b7",
+      "name": "RU - AdGuard Family",
+      "ipVersion": 6,
+      "category": "family",
+      "primary": "2a00:5a60::bad1:0ff",
+      "secondary": "2a00:5a60::bad2:0ff",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv6_Family",
+          "line": 116
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv6_Family",
+          "line": 85
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "2a00:5a60::bad1:0ff",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "2a00:5a60::bad2:0ff",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v6-family-48381413c8",
+      "name": "RU - Yandex Family",
+      "ipVersion": 6,
+      "category": "family",
+      "primary": "2a02:6b8::feed:a11",
+      "secondary": "2a02:6b8:0:1::feed:a11",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv6_Family",
+          "line": 111
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv6_Family",
+          "line": 80
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "2a02:6b8::feed:a11",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "2a02:6b8:0:1::feed:a11",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v6-family-6801182eea",
+      "name": "IE - CleanBrowsing Family",
+      "ipVersion": 6,
+      "category": "family",
+      "primary": "2a0d:2a00:1::",
+      "secondary": "2a0d:2a00:2::",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv6_Family",
+          "line": 112
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv6_Family",
+          "line": 81
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "2a0d:2a00:1::",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "2a0d:2a00:2::",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v6-family-d05a83b6ed",
+      "name": "IE - CleanBrowsing Adult Filter",
+      "ipVersion": 6,
+      "category": "family",
+      "primary": "2a0d:2a00:1::1",
+      "secondary": "2a0d:2a00:2::1",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv6_Family",
+          "line": 113
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv6_Family",
+          "line": 82
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "2a0d:2a00:1::1",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "2a0d:2a00:2::1",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v6-secure-740121cbf2",
+      "name": "US - NeustarThreat Protection",
+      "ipVersion": 6,
+      "category": "secure",
+      "primary": "2610:a1:1018::2",
+      "secondary": "2610:a1:1019::2",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv6_Secure",
+          "line": 121
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv6_Secure",
+          "line": 90
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "2610:a1:1018::2",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "2610:a1:1019::2",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v6-secure-39add163de",
+      "name": "RU - Yandex Safe",
+      "ipVersion": 6,
+      "category": "secure",
+      "primary": "2a02:6b8::feed:bad",
+      "secondary": "2a02:6b8:0:1::feed:bad",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv6_Secure",
+          "line": 119
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv6_Secure",
+          "line": 88
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "2a02:6b8::feed:bad",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "2a02:6b8:0:1::feed:bad",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    },
+    {
+      "id": "v6-secure-3d8d276f31",
+      "name": "IE - CleanBrowsing Secure",
+      "ipVersion": 6,
+      "category": "secure",
+      "primary": "2a0d:2a00:1::2",
+      "secondary": "2a0d:2a00:2::2",
+      "sourceFlag": "True",
+      "sourceOccurrences": [
+        {
+          "file": "DnsJumper.ini",
+          "section": "Ipv6_Secure",
+          "line": 120
+        },
+        {
+          "file": "20241114_124710_DNS_LIST.ini",
+          "section": "IPv6_Secure",
+          "line": 89
+        }
+      ],
+      "addressAssessment": [
+        {
+          "address": "2a0d:2a00:1::2",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        },
+        {
+          "address": "2a0d:2a00:2::2",
+          "isGlobal": true,
+          "isPrivate": false,
+          "isLoopback": false,
+          "isLinkLocal": false
+        }
+      ]
+    }
+  ]
+}

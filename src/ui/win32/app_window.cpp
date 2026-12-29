@@ -1,14 +1,19 @@
 #include "app_window.hpp"
 
+#include "resource_ids.h"
+
 #include "mnm/app/connection_info.hpp"
+#include "mnm/app/dns_address.hpp"
 #include "mnm/app/gui_settings.hpp"
 #include "mnm/infrastructure/winhttp_client.hpp"
+#include "mnm/infrastructure/windows_dns.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cwchar>
 #include <filesystem>
+#include <fstream>
 #include <iterator>
 #include <string_view>
 #include <system_error>
@@ -30,6 +35,7 @@ constexpr UINT kMessageShutdownDone = WM_APP + 3;
 constexpr UINT kMessageHistoryQuality = WM_APP + 4;
 constexpr UINT kMessageHostOperation = WM_APP + 5;
 constexpr UINT kMessageConnectionInfo = WM_APP + 6;
+constexpr UINT kMessageDns = WM_APP + 7;
 constexpr UINT_PTR kAnimationTimerId = 1;
 constexpr UINT kAnimationIntervalMs = 16;
 
@@ -46,6 +52,34 @@ std::filesystem::path executable_directory() {
         buffer.resize(buffer.size() * 2);
     }
     return std::filesystem::path(buffer).parent_path();
+}
+
+std::filesystem::path executable_path() {
+    std::wstring buffer(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD length =
+            GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+        if (length == 0) return {};
+        if (length < buffer.size() - 1 || buffer.size() >= 32768) {
+            buffer.resize(length);
+            break;
+        }
+        buffer.resize(buffer.size() * 2);
+    }
+    return std::filesystem::path(buffer);
+}
+
+std::string load_embedded_text_resource(UINT resource_id) {
+    const HRSRC resource = FindResourceW(nullptr, MAKEINTRESOURCEW(resource_id), RT_RCDATA);
+    if (!resource) return {};
+    const DWORD size = SizeofResource(nullptr, resource);
+    if (size == 0) return {};
+    const HGLOBAL handle = LoadResource(nullptr, resource);
+    if (!handle) return {};
+    const void* data = LockResource(handle);
+    if (!data) return {};
+    const char* bytes = static_cast<const char*>(data);
+    return std::string(bytes, bytes + size);
 }
 
 std::filesystem::path local_app_data_directory() {
@@ -76,6 +110,35 @@ std::string narrow_utf8(std::wstring_view text) {
     WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), result.data(), length,
                         nullptr, nullptr);
     return result;
+}
+
+std::wstring join_dns_servers(const std::vector<std::string>& servers) {
+    std::wstring result;
+    for (const auto& server : servers) {
+        if (!result.empty()) result += L", ";
+        result += widen_utf8(server);
+    }
+    return result;
+}
+
+std::wstring dns_config_display(const DnsServerConfig& config) {
+    if (config.mode == DnsConfigMode::Static) return join_dns_servers(config.servers);
+    std::wstring result = L"Automatic (DHCP)";
+    if (!config.servers.empty()) result += L" \u00B7 " + join_dns_servers(config.servers);
+    return result;
+}
+
+const wchar_t* dns_protocol_label_w(DnsProtocol protocol) noexcept {
+    return protocol == DnsProtocol::Ipv6 ? L"IPv6" : L"IPv4";
+}
+
+std::wstring dns_config_summary(const DnsCurrentConfigUi& config) {
+    if (!config.ok) {
+        return config.error.empty() ? std::wstring(L"Unavailable") : config.error;
+    }
+    std::wstring text = config.mode;
+    if (!config.servers.empty()) text += L" \u00B7 " + config.servers;
+    return text;
 }
 
 bool parse_milliseconds(const std::wstring& text, std::chrono::milliseconds& out) {
@@ -130,14 +193,18 @@ AppWindow::~AppWindow() {
         history_controller_->stop();
         history_controller_.reset();
     }
+    if (hwnd_ && IsWindow(hwnd_)) DestroyWindow(hwnd_);
+    hwnd_ = nullptr;
     // Joined after the window is gone so closing never waits on a network
     // timeout in front of the user.
     if (connection_controller_) {
         connection_controller_->stop();
         connection_controller_.reset();
     }
-    if (hwnd_ && IsWindow(hwnd_)) DestroyWindow(hwnd_);
-    hwnd_ = nullptr;
+    if (dns_controller_) {
+        dns_controller_->stop();
+        dns_controller_.reset();
+    }
     if (host_) {
         host_->request_shutdown();
         host_.reset();
@@ -330,6 +397,18 @@ bool AppWindow::create(HINSTANCE instance, int show_command, std::wstring& error
             std::string("Connection lookup unavailable: ") + exception.what();
     }
 
+    // Built-in DNS catalog and the DNS manager background worker. No DNS
+    // settings are read or changed until the user opens the DNS page, and
+    // elevation is never requested at startup.
+    try {
+        initialize_dns(data_dir);
+    } catch (const std::exception& exception) {
+        ui_state_.dns.initialized = true;
+        ui_state_.dns.catalog_message =
+            widen_utf8(std::string("DNS manager unavailable: ") + exception.what());
+        ui_state_.dns.catalog_message_error = true;
+    }
+
     ShowWindow(hwnd_, show_command);
     UpdateWindow(hwnd_);
     return true;
@@ -446,6 +525,9 @@ LRESULT AppWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     case kMessageConnectionInfo:
         on_connection_info_message();
+        return 0;
+    case kMessageDns:
+        on_dns_message();
         return 0;
     case WM_CLOSE:
         if (closing_) return 0;
@@ -685,6 +767,8 @@ void AppWindow::on_char(WPARAM wparam) {
     const wchar_t ch = static_cast<wchar_t>(wparam);
     auto* field = static_cast<std::wstring*>(nullptr);
     std::size_t max_length = 0;
+    bool address_field = false;
+    bool numeric_field = false;
     if (history_quality_.view == DashboardViewMode::Targets && targets_mutable()) {
         if (targets_state_.focus == 1) {
             field = &targets_state_.name;
@@ -692,17 +776,43 @@ void AppWindow::on_char(WPARAM wparam) {
         } else if (targets_state_.focus == 2) {
             field = &targets_state_.address;
             max_length = 253;
+            address_field = true;
         }
         if (!field) return;
     } else if (history_quality_.view == DashboardViewMode::Settings && settings_mutable()) {
         if (settings_state_.focus == 1) {
             field = &settings_state_.interval_text;
             max_length = 9;
+            numeric_field = true;
         } else if (settings_state_.focus == 2) {
             field = &settings_state_.timeout_text;
             max_length = 9;
+            numeric_field = true;
         }
         if (!field) return;
+    } else if (history_quality_.view == DashboardViewMode::Dns) {
+        auto& dns = ui_state_.dns;
+        if (dns.form.open) {
+            if (dns.form.focus == 1) {
+                field = &dns.form.name;
+                max_length = 80;
+            } else if (dns.form.focus == 2) {
+                field = &dns.form.primary;
+                max_length = 64;
+                address_field = true;
+            } else if (dns.form.focus == 3) {
+                field = &dns.form.secondary;
+                max_length = 64;
+                address_field = true;
+            } else {
+                return;
+            }
+        } else if (dns.search_focus) {
+            field = &dns.search;
+            max_length = 128;
+        } else {
+            return;
+        }
     } else {
         return;
     }
@@ -714,13 +824,12 @@ void AppWindow::on_char(WPARAM wparam) {
             edited = true;
         }
     } else if (ch >= 0x20 && ch <= 0x7E) {
-        if (field == &settings_state_.interval_text || field == &settings_state_.timeout_text) {
+        if (numeric_field) {
             if (ch >= L'0' && ch <= L'9' && field->size() < max_length) {
                 field->push_back(ch);
                 edited = true;
             }
         } else {
-            const bool address_field = field == &targets_state_.address;
             const bool allowed = ch != L' ' || (!address_field && !field->empty());
             if (allowed && field->size() < max_length) {
                 field->push_back(ch);
@@ -732,9 +841,17 @@ void AppWindow::on_char(WPARAM wparam) {
     if (history_quality_.view == DashboardViewMode::Targets) {
         targets_state_.message.clear();
         targets_state_.message_error = false;
-    } else {
+    } else if (history_quality_.view == DashboardViewMode::Settings) {
         settings_state_.message.clear();
         settings_state_.message_error = false;
+    } else {
+        ui_state_.dns.form.error.clear();
+        ui_state_.dns.catalog_message.clear();
+        ui_state_.dns.catalog_message_error = false;
+        if (!ui_state_.dns.form.open) {
+            ui_state_.dns.catalog_page = 0;
+            rebuild_dns_catalog_view();
+        }
     }
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -759,6 +876,8 @@ void AppWindow::move_focus(bool reverse) {
     // Moving with Tab always leaves a text field's caret behind.
     targets_state_.focus = 0;
     settings_state_.focus = 0;
+    ui_state_.dns.form.focus = 0;
+    ui_state_.dns.search_focus = false;
     if (controls.empty()) {
         focused_control_ = DashboardControl::None;
         focused_index_ = 0;
@@ -819,6 +938,25 @@ void AppWindow::on_key_down(WPARAM wparam) {
             settings_state_.focus = 0;
             changed = true;
         }
+        auto& dns = ui_state_.dns;
+        if (dns.confirmation.active) {
+            cancel_dns_confirmation();
+            changed = true;
+        } else if (dns.form.open) {
+            dns.form = DnsFormUi{};
+            changed = true;
+        } else if (dns.adapter_dropdown_open) {
+            dns.adapter_dropdown_open = false;
+            changed = true;
+        }
+        if (dns.form.focus != 0) {
+            dns.form.focus = 0;
+            changed = true;
+        }
+        if (dns.search_focus) {
+            dns.search_focus = false;
+            changed = true;
+        }
         if (changed && hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
         return;
     }
@@ -827,7 +965,9 @@ void AppWindow::on_key_down(WPARAM wparam) {
     // ignored here (buttons are activated by leaving the field with Tab).
     const bool editing_text =
         (history_quality_.view == DashboardViewMode::Targets && targets_state_.focus != 0) ||
-        (history_quality_.view == DashboardViewMode::Settings && settings_state_.focus != 0);
+        (history_quality_.view == DashboardViewMode::Settings && settings_state_.focus != 0) ||
+        (history_quality_.view == DashboardViewMode::Dns &&
+         (ui_state_.dns.search_focus || ui_state_.dns.form.focus != 0));
     if (editing_text) return;
     if (focused_control_ == DashboardControl::None) return;
     validate_focus();
@@ -990,6 +1130,577 @@ void AppWindow::on_connection_info_message() {
         validate_focus();
         if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
     }
+}
+
+void AppWindow::initialize_dns(const std::filesystem::path& data_directory) {
+    dns_catalog_path_ = data_directory / L"dns-catalog.json";
+    dns_rollback_path_ = data_directory / L"dns-rollback.json";
+    ui_state_.dns = DnsUiState{};
+    ui_state_.dns.initialized = true;
+
+    std::string seed = load_embedded_text_resource(IDR_DNS_CATALOG_SEED);
+    if (seed.empty()) {
+        const std::filesystem::path candidates[] = {
+            executable_directory() / L"mobin-dns-catalog-seed.json",
+            std::filesystem::path(L"mobin-dns-catalog-seed.json")};
+        for (const auto& candidate : candidates) {
+            std::ifstream input(candidate, std::ios::binary);
+            if (!input) continue;
+            std::string bytes((std::istreambuf_iterator<char>(input)),
+                              std::istreambuf_iterator<char>());
+            if (!bytes.empty()) {
+                seed = std::move(bytes);
+                break;
+            }
+        }
+    }
+    std::string seed_error;
+    if (seed.empty() || !dns_catalog_.import_seed(seed, &seed_error)) {
+        ui_state_.dns.catalog_message =
+            widen_utf8(seed_error.empty()
+                           ? std::string("Built-in DNS catalog resource is missing.")
+                           : std::string("Built-in DNS catalog could not be loaded: ") + seed_error);
+        ui_state_.dns.catalog_message_error = true;
+    }
+
+    std::string state_error;
+    if (!dns_catalog_.load_state(dns_catalog_path_, &state_error)) {
+        ui_state_.dns.catalog_message =
+            widen_utf8(std::string("DNS catalog user state could not be loaded: ") + state_error);
+        ui_state_.dns.catalog_message_error = true;
+    }
+    rebuild_dns_catalog_view();
+
+    dns_rollback_store_ = std::make_shared<DnsRollbackStore>();
+    auto system = std::make_shared<WindowsDnsSystemApi>();
+    auto elevation =
+        std::make_shared<WindowsDnsElevationRunner>(data_directory, executable_path());
+    auto flush = std::make_shared<WindowsDnsFlushRunner>();
+    const HWND window = hwnd_;
+    dns_controller_ = std::make_unique<DnsController>(
+        system, elevation, flush, dns_rollback_store_,
+        [window] { PostMessageW(window, kMessageDns, 0, 0); }, std::function<std::int64_t()>{},
+        dns_rollback_path_);
+}
+
+void AppWindow::request_dns_load(bool force_refresh) {
+    if (!dns_controller_ || closing_) return;
+    auto& dns = ui_state_.dns;
+    if (!force_refresh && (dns_requested_once_ || dns.adapters_loading)) return;
+    dns_requested_once_ = true;
+    dns.adapters_loading = true;
+    dns.adapters_error.clear();
+    dns_controller_->request_refresh();
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AppWindow::on_dns_message() {
+    if (!dns_controller_ || closing_) return;
+    sync_dns_snapshot(dns_controller_->snapshot());
+    validate_focus();
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AppWindow::rebuild_dns_catalog_view() {
+    auto& dns = ui_state_.dns;
+    DnsCatalog::CategoryFilter category = DnsCatalog::CategoryFilter::All;
+    switch (dns.category_filter) {
+    case DnsCatalogFilter::All: category = DnsCatalog::CategoryFilter::All; break;
+    case DnsCatalogFilter::General: category = DnsCatalog::CategoryFilter::General; break;
+    case DnsCatalogFilter::Family: category = DnsCatalog::CategoryFilter::Family; break;
+    case DnsCatalogFilter::Secure: category = DnsCatalog::CategoryFilter::Secure; break;
+    case DnsCatalogFilter::Custom: category = DnsCatalog::CategoryFilter::Custom; break;
+    }
+    DnsCatalog::ProtocolFilter protocol = DnsCatalog::ProtocolFilter::All;
+    switch (dns.protocol_filter) {
+    case DnsProtocolFilter::All: protocol = DnsCatalog::ProtocolFilter::All; break;
+    case DnsProtocolFilter::Ipv4: protocol = DnsCatalog::ProtocolFilter::Ipv4; break;
+    case DnsProtocolFilter::Ipv6: protocol = DnsCatalog::ProtocolFilter::Ipv6; break;
+    }
+    dns_filtered_entries_ =
+        dns_catalog_.filtered_entries(category, protocol, narrow_utf8(dns.search));
+    dns.catalog_rows.clear();
+    dns.catalog_rows.reserve(dns_filtered_entries_.size());
+    for (const auto& entry : dns_filtered_entries_) {
+        DnsCatalogRowUi row;
+        row.id = entry.id;
+        row.name = widen_utf8(entry.name);
+        row.category = widen_utf8(dns_category_name(entry.category));
+        row.protocol = widen_utf8(dns_protocol_name(entry.protocol));
+        row.primary = widen_utf8(entry.primary);
+        row.secondary = widen_utf8(entry.secondary);
+        row.built_in = entry.built_in;
+        row.overridden = entry.built_in && dns_catalog_.has_builtin_override(entry.id);
+        row.warning = dns_catalog_.has_non_global_address(entry);
+        row.warning_text = widen_utf8(dns_catalog_.address_warning(entry));
+        dns.catalog_rows.push_back(std::move(row));
+    }
+    const std::size_t total = dns.catalog_rows.size();
+    const std::size_t pages =
+        total == 0 ? 1 : (total + dns_catalog_page_size - 1) / dns_catalog_page_size;
+    if (dns.catalog_page >= pages) dns.catalog_page = pages - 1;
+    dns.catalog_page_count = pages;
+    bool selected_visible = false;
+    for (const auto& row : dns.catalog_rows) {
+        if (row.id == dns.selected_catalog_id) {
+            selected_visible = true;
+            break;
+        }
+    }
+    if (!selected_visible) dns.selected_catalog_id.clear();
+}
+
+void AppWindow::sync_dns_snapshot(const DnsManagerSnapshot& snapshot) {
+    auto& dns = ui_state_.dns;
+    dns.adapters_loading = snapshot.adapter.loading;
+    dns.adapters_loaded = snapshot.adapter.loaded;
+    if (!snapshot.adapter.rollback_error.empty()) {
+        dns.adapters_error = widen_utf8(snapshot.adapter.rollback_error);
+        if (!snapshot.adapter.error.empty()) {
+            dns.adapters_error += L" " + widen_utf8(snapshot.adapter.error);
+        }
+    } else {
+        dns.adapters_error = widen_utf8(snapshot.adapter.error);
+    }
+    dns.selected_adapter_guid = snapshot.adapter.selected_guid;
+    dns.adapters.clear();
+    dns.adapters.reserve(snapshot.adapter.adapters.size());
+    for (const auto& adapter : snapshot.adapter.adapters) {
+        DnsAdapterOptionUi option;
+        option.guid = adapter.guid;
+        option.name = adapter.name;
+        option.description = adapter.description;
+        option.status = adapter.status;
+        option.guid_text = widen_utf8(adapter.guid);
+        option.is_up = adapter.is_up;
+        dns.adapters.push_back(std::move(option));
+    }
+    dns.dns_loading = snapshot.adapter.dns_loading;
+    auto apply_current = [](DnsCurrentConfigUi& target, const std::optional<DnsServerConfig>& config,
+                            const std::string& error) {
+        if (config) {
+            target.ok = true;
+            target.mode = widen_utf8(dns_config_mode_name(config->mode));
+            target.servers = join_dns_servers(config->servers);
+            target.error.clear();
+        } else {
+            target.ok = false;
+            target.mode.clear();
+            target.servers.clear();
+            target.error = error.empty() ? std::wstring(L"Unavailable") : widen_utf8(error);
+        }
+    };
+    apply_current(dns.current_ipv4, snapshot.adapter.current_ipv4, snapshot.adapter.ipv4_error);
+    apply_current(dns.current_ipv6, snapshot.adapter.current_ipv6, snapshot.adapter.ipv6_error);
+    bool has_ipv4_rollback = false;
+    bool has_ipv6_rollback = false;
+    for (const auto& record : snapshot.rollback_records) {
+        if (record.adapter_guid != dns.selected_adapter_guid) continue;
+        if (record.protocol == DnsProtocol::Ipv4) has_ipv4_rollback = true;
+        if (record.protocol == DnsProtocol::Ipv6) has_ipv6_rollback = true;
+    }
+    dns.has_rollback_ipv4 = has_ipv4_rollback;
+    dns.has_rollback_ipv6 = has_ipv6_rollback;
+
+    const auto& operation = snapshot.operation;
+    const bool flush_operation = operation.kind == DnsOperationKind::FlushDns;
+    const bool operation_active = operation.busy && operation.kind != DnsOperationKind::None &&
+                                 !flush_operation;
+    dns.operation_busy = operation_active;
+    dns.flush_busy = flush_operation && operation.busy;
+    if (flush_operation) {
+        dns.flush_message = widen_utf8(operation.message);
+        dns.flush_error = !operation.busy && operation.error;
+        dns.flush_success = !operation.busy && operation.success;
+    } else if (operation.kind != DnsOperationKind::None) {
+        dns.operation_message = widen_utf8(operation.message);
+        dns.operation_error = !operation.busy && operation.error;
+        dns.operation_success = !operation.busy && operation.success;
+    }
+}
+
+void AppWindow::select_dns_catalog_entry(std::size_t filtered_index) {
+    auto& dns = ui_state_.dns;
+    if (filtered_index >= dns_filtered_entries_.size()) return;
+    const DnsCatalogEntry& entry = dns_filtered_entries_[filtered_index];
+    dns.selected_catalog_id = entry.id;
+    DnsSelectionUi& selection =
+        entry.protocol == DnsProtocol::Ipv4 ? dns.ipv4_selection : dns.ipv6_selection;
+    selection.active = true;
+    selection.automatic = false;
+    selection.entry_id = entry.id;
+    selection.label = widen_utf8(entry.name);
+    selection.primary = widen_utf8(entry.primary);
+    selection.secondary = widen_utf8(entry.secondary);
+    selection.warning = dns_catalog_.has_non_global_address(entry)
+                            ? widen_utf8(dns_catalog_.address_warning(entry))
+                            : std::wstring();
+    dns.catalog_message.clear();
+    dns.catalog_message_error = false;
+    dns.operation_message.clear();
+    dns.operation_error = false;
+    dns.operation_success = false;
+}
+
+void AppWindow::set_dns_automatic(DnsProtocol protocol) {
+    auto& dns = ui_state_.dns;
+    DnsSelectionUi& selection =
+        protocol == DnsProtocol::Ipv4 ? dns.ipv4_selection : dns.ipv6_selection;
+    selection.active = false;
+    selection.automatic = true;
+    selection.entry_id.clear();
+    selection.label = L"Automatic (DHCP)";
+    selection.primary.clear();
+    selection.secondary.clear();
+    selection.warning.clear();
+    dns.operation_message.clear();
+    dns.operation_error = false;
+    dns.operation_success = false;
+}
+
+void AppWindow::begin_dns_apply(bool ipv4, bool ipv6) {
+    auto& dns = ui_state_.dns;
+    if (dns.selected_adapter_guid.empty()) {
+        dns.operation_message = L"Select a network adapter first.";
+        dns.operation_error = true;
+        dns.operation_success = false;
+        return;
+    }
+    DnsApplyPlan plan;
+    plan.adapter_guid = dns.selected_adapter_guid;
+    plan.adapter_name = widen_utf8(dns.selected_adapter_guid);
+    for (const auto& adapter : dns.adapters) {
+        if (adapter.guid == dns.selected_adapter_guid) {
+            plan.adapter_name = adapter.name;
+            break;
+        }
+    }
+    auto add_change = [&](DnsProtocol protocol, const DnsSelectionUi& selection) -> bool {
+        if (!selection.active && !selection.automatic) return true;
+        DnsServerConfig config;
+        config.protocol = protocol;
+        if (selection.automatic) {
+            config.mode = DnsConfigMode::Automatic;
+        } else {
+            config.mode = DnsConfigMode::Static;
+            if (!selection.primary.empty()) config.servers.push_back(narrow_utf8(selection.primary));
+            if (!selection.secondary.empty()) config.servers.push_back(narrow_utf8(selection.secondary));
+        }
+        std::string validation_error;
+        if (!validate_dns_server_config(config, &validation_error)) {
+            dns.operation_message = L"Invalid DNS selection: " + widen_utf8(validation_error);
+            dns.operation_error = true;
+            dns.operation_success = false;
+            return false;
+        }
+        plan.changes.push_back(DnsProtocolChange{protocol, std::move(config)});
+        return true;
+    };
+    if (ipv4 && !add_change(DnsProtocol::Ipv4, dns.ipv4_selection)) return;
+    if (ipv6 && !add_change(DnsProtocol::Ipv6, dns.ipv6_selection)) return;
+    if (plan.changes.empty()) {
+        if (dns.operation_error) return;
+        dns.operation_message = L"Select an IPv4 or IPv6 DNS server first.";
+        dns.operation_error = true;
+        dns.operation_success = false;
+        return;
+    }
+
+    dns_pending_plan_ = plan;
+    dns_pending_restore_ = false;
+    DnsConfirmationUi confirmation;
+    confirmation.active = true;
+    confirmation.restore = false;
+    confirmation.adapter_guid = plan.adapter_guid;
+    confirmation.adapter_name = plan.adapter_name;
+    std::wstring protocols;
+    std::wstring new_servers;
+    std::wstring previous_servers;
+    std::wstring warning;
+    for (const auto& change : plan.changes) {
+        if (!protocols.empty()) protocols += L" + ";
+        protocols += dns_protocol_label_w(change.protocol);
+        if (!new_servers.empty()) new_servers += L"; ";
+        if (change.desired.mode == DnsConfigMode::Automatic) {
+            new_servers += L"Automatic (DHCP)";
+        } else {
+            new_servers += join_dns_servers(change.desired.servers);
+        }
+        const DnsCurrentConfigUi& current =
+            change.protocol == DnsProtocol::Ipv4 ? dns.current_ipv4 : dns.current_ipv6;
+        if (!previous_servers.empty()) previous_servers += L"; ";
+        previous_servers += std::wstring(dns_protocol_label_w(change.protocol)) + L": ";
+        if (dns.dns_loading) {
+            previous_servers += L"reading...";
+        } else if (current.ok) {
+            previous_servers += current.mode;
+            if (!current.servers.empty()) previous_servers += L" (" + current.servers + L")";
+        } else {
+            previous_servers += L"not available";
+        }
+        const DnsSelectionUi& selection =
+            change.protocol == DnsProtocol::Ipv4 ? dns.ipv4_selection : dns.ipv6_selection;
+        if (!selection.warning.empty()) {
+            if (!warning.empty()) warning += L" ";
+            warning += selection.warning;
+        }
+        if (change.desired.mode == DnsConfigMode::Static) {
+            for (const auto& server : change.desired.servers) {
+                const std::string address_warning = dns_address_warning_text(change.protocol, server);
+                if (!address_warning.empty()) {
+                    const std::wstring text = widen_utf8(address_warning);
+                    if (warning.find(text) == std::wstring::npos) {
+                        if (!warning.empty()) warning += L" ";
+                        warning += text;
+                    }
+                }
+            }
+        }
+    }
+    confirmation.protocols = protocols;
+    confirmation.new_servers = new_servers;
+    confirmation.previous_servers = previous_servers;
+    confirmation.warning = warning;
+    dns.confirmation = std::move(confirmation);
+    dns.operation_message.clear();
+    dns.operation_error = false;
+    dns.operation_success = false;
+}
+
+void AppWindow::begin_dns_restore_previous() {
+    auto& dns = ui_state_.dns;
+    if (dns.selected_adapter_guid.empty()) {
+        dns.operation_message = L"Select a network adapter first.";
+        dns.operation_error = true;
+        dns.operation_success = false;
+        return;
+    }
+    if (!dns.has_rollback_ipv4 && !dns.has_rollback_ipv6) {
+        dns.operation_message = L"No previous DNS configuration is saved for this adapter.";
+        dns.operation_error = true;
+        dns.operation_success = false;
+        return;
+    }
+    DnsConfirmationUi confirmation;
+    confirmation.active = true;
+    confirmation.restore = true;
+    confirmation.adapter_guid = dns.selected_adapter_guid;
+    confirmation.adapter_name = widen_utf8(dns.selected_adapter_guid);
+    for (const auto& adapter : dns.adapters) {
+        if (adapter.guid == dns.selected_adapter_guid) {
+            confirmation.adapter_name = adapter.name;
+            break;
+        }
+    }
+    if (dns.has_rollback_ipv4 && dns.has_rollback_ipv6) {
+        confirmation.protocols = L"IPv4 + IPv6";
+    } else if (dns.has_rollback_ipv4) {
+        confirmation.protocols = L"IPv4";
+    } else {
+        confirmation.protocols = L"IPv6";
+    }
+    confirmation.new_servers = L"Saved previous DNS configuration";
+    confirmation.previous_servers =
+        std::wstring(L"IPv4: ") + dns_config_summary(dns.current_ipv4) + L"; IPv6: " +
+        dns_config_summary(dns.current_ipv6);
+    confirmation.warning =
+        L"This restores only the saved protocol(s) on the selected adapter. Monitoring is not affected.";
+    dns.confirmation = std::move(confirmation);
+    dns_pending_restore_ = true;
+    dns.operation_message.clear();
+    dns.operation_error = false;
+    dns.operation_success = false;
+}
+
+void AppWindow::confirm_dns_change() {
+    auto& dns = ui_state_.dns;
+    if (!dns.confirmation.active) return;
+    const bool restore = dns.confirmation.restore;
+    const std::string adapter_guid = dns.confirmation.adapter_guid;
+    dns.confirmation.active = false;
+    if (!dns_controller_) {
+        dns.operation_message = L"The DNS manager is unavailable.";
+        dns.operation_error = true;
+        dns.operation_success = false;
+        return;
+    }
+    dns.operation_busy = true;
+    dns.operation_error = false;
+    dns.operation_success = false;
+    if (restore) {
+        dns.operation_message = L"Restoring the previous DNS configuration...";
+        dns_controller_->request_restore_previous(adapter_guid, true);
+    } else {
+        dns.operation_message = L"Applying DNS settings...";
+        dns_controller_->request_apply(dns_pending_plan_, true);
+    }
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AppWindow::cancel_dns_confirmation() {
+    auto& dns = ui_state_.dns;
+    if (!dns.confirmation.active) return;
+    dns.confirmation.active = false;
+    dns_pending_restore_ = false;
+    dns.operation_message = L"DNS change cancelled.";
+    dns.operation_error = false;
+    dns.operation_success = false;
+}
+
+void AppWindow::begin_dns_form(bool editing) {
+    auto& dns = ui_state_.dns;
+    if (editing) {
+        const std::string id = dns.selected_catalog_id;
+        std::optional<DnsCatalogEntry> entry;
+        if (!id.empty()) entry = dns_catalog_.find(id);
+        if (!entry) {
+            dns.catalog_message = L"Select a DNS entry to edit.";
+            dns.catalog_message_error = true;
+            return;
+        }
+        DnsFormUi form;
+        form.open = true;
+        form.editing = true;
+        form.editing_builtin = entry->built_in;
+        form.edit_id = entry->id;
+        form.name = widen_utf8(entry->name);
+        form.protocol = entry->protocol;
+        form.primary = widen_utf8(entry->primary);
+        form.secondary = widen_utf8(entry->secondary);
+        form.focus = 1;
+        dns.form = std::move(form);
+    } else {
+        dns.form = DnsFormUi{};
+        dns.form.open = true;
+        dns.form.editing = false;
+        dns.form.focus = 1;
+    }
+    dns.catalog_message.clear();
+    dns.catalog_message_error = false;
+    dns.operation_message.clear();
+    dns.operation_error = false;
+    dns.operation_success = false;
+}
+
+void AppWindow::save_dns_form() {
+    auto& dns = ui_state_.dns;
+    DnsFormUi& form = dns.form;
+    DnsCustomEntryInput input;
+    input.name = narrow_utf8(form.name);
+    input.protocol = form.protocol;
+    input.primary = narrow_utf8(form.primary);
+    input.secondary = narrow_utf8(form.secondary);
+    std::string error;
+    bool ok = false;
+    std::string edited_id = form.edit_id;
+    if (form.editing) {
+        if (form.editing_builtin) {
+            ok = dns_catalog_.edit_builtin(form.edit_id, input, &error);
+        } else {
+            ok = dns_catalog_.edit_custom(form.edit_id, input, &error);
+        }
+    } else {
+        std::string new_id;
+        ok = dns_catalog_.add_custom(input, &new_id, &error);
+        edited_id = new_id;
+    }
+    if (!ok) {
+        form.error = widen_utf8(error);
+        return;
+    }
+    const bool was_editing = form.editing;
+    const bool was_builtin = form.editing_builtin;
+    form = DnsFormUi{};
+    std::string save_error;
+    const bool saved = dns_catalog_.save_state(dns_catalog_path_, &save_error);
+    rebuild_dns_catalog_view();
+    if (was_editing && !edited_id.empty()) {
+        if (const auto entry = dns_catalog_.find(edited_id)) {
+            const std::wstring label = widen_utf8(entry->name);
+            const std::wstring primary = widen_utf8(entry->primary);
+            const std::wstring secondary = widen_utf8(entry->secondary);
+            const std::wstring warning = dns_catalog_.has_non_global_address(*entry)
+                                              ? widen_utf8(dns_catalog_.address_warning(*entry))
+                                              : std::wstring();
+            auto update_selection = [&](DnsSelectionUi& selection) {
+                if (selection.entry_id != edited_id) return;
+                selection.label = label;
+                selection.primary = primary;
+                selection.secondary = secondary;
+                selection.warning = warning;
+            };
+            update_selection(dns.ipv4_selection);
+            update_selection(dns.ipv6_selection);
+        }
+    }
+    dns.catalog_message = was_editing
+                             ? (was_builtin
+                                    ? L"Built-in DNS entry updated. Restore built-ins to undo built-in edits."
+                                    : L"Custom DNS entry updated.")
+                             : L"Custom DNS entry added.";
+    dns.catalog_message_error = !saved;
+    if (!saved) {
+        dns.catalog_message += L" Catalog file could not be saved: " + widen_utf8(save_error);
+    }
+}
+
+void AppWindow::delete_dns_catalog_entry() {
+    auto& dns = ui_state_.dns;
+    const std::string id = dns.selected_catalog_id;
+    if (id.empty()) return;
+    const std::optional<DnsCatalogEntry> entry = dns_catalog_.find(id);
+    if (!entry) {
+        dns.selected_catalog_id.clear();
+        return;
+    }
+    const bool built_in = entry->built_in;
+    const bool removed = built_in ? dns_catalog_.remove_builtin(id) : dns_catalog_.delete_custom(id);
+    if (!removed) return;
+    if (dns.ipv4_selection.entry_id == id) dns.ipv4_selection = DnsSelectionUi{};
+    if (dns.ipv6_selection.entry_id == id) dns.ipv6_selection = DnsSelectionUi{};
+    dns.selected_catalog_id.clear();
+    std::string save_error;
+    const bool saved = dns_catalog_.save_state(dns_catalog_path_, &save_error);
+    rebuild_dns_catalog_view();
+    dns.catalog_message = built_in
+                             ? L"Built-in DNS entry removed. Use Restore built-ins to bring it back."
+                             : L"Custom DNS entry deleted.";
+    dns.catalog_message_error = !saved;
+    if (!saved) {
+        dns.catalog_message += L" Catalog file could not be saved: " + widen_utf8(save_error);
+    }
+}
+
+void AppWindow::restore_dns_builtins() {
+    auto& dns = ui_state_.dns;
+    dns_catalog_.restore_builtins();
+    std::string save_error;
+    const bool saved = dns_catalog_.save_state(dns_catalog_path_, &save_error);
+    rebuild_dns_catalog_view();
+    dns.catalog_message =
+        L"Built-in DNS catalog defaults restored (including edited entries). Custom entries were kept.";
+    dns.catalog_message_error = !saved;
+    if (!saved) {
+        dns.catalog_message += L" Catalog file could not be saved: " + widen_utf8(save_error);
+    }
+}
+
+void AppWindow::request_dns_flush() {
+    auto& dns = ui_state_.dns;
+    if (!dns_controller_) {
+        dns.flush_message = L"The DNS manager is unavailable.";
+        dns.flush_error = true;
+        dns.flush_success = false;
+        return;
+    }
+    dns.flush_busy = true;
+    dns.flush_message = L"Flushing the DNS cache...";
+    dns.flush_error = false;
+    dns.flush_success = false;
+    dns.operation_message.clear();
+    dns.operation_error = false;
+    dns.operation_success = false;
+    dns_controller_->request_flush(true);
 }
 
 void AppWindow::on_history_quality_message() {
@@ -1201,6 +1912,11 @@ void AppWindow::send_settings_save() {
 }
 
 void AppWindow::activate_control(DashboardControl control, std::size_t index) {
+    if (ui_state_.dns.adapter_dropdown_open && control != DashboardControl::DnsAdapterSelector &&
+        control != DashboardControl::DnsAdapterRow && control != DashboardControl::DnsAdapterListPrev &&
+        control != DashboardControl::DnsAdapterListNext) {
+        ui_state_.dns.adapter_dropdown_open = false;
+    }
     auto enter_view = [this](DashboardViewMode next) {
         if (history_quality_.view == next) {
             targets_state_.focus = 0;
@@ -1227,6 +1943,11 @@ void AppWindow::activate_control(DashboardControl control, std::size_t index) {
     case DashboardControl::ViewTargets:
         leave_history_quality_views();
         enter_view(DashboardViewMode::Targets);
+        break;
+    case DashboardControl::ViewDns:
+        leave_history_quality_views();
+        enter_view(DashboardViewMode::Dns);
+        request_dns_load(false);
         break;
     case DashboardControl::ViewSettings:
         leave_history_quality_views();
@@ -1393,6 +2114,161 @@ void AppWindow::activate_control(DashboardControl control, std::size_t index) {
     case DashboardControl::SettingsSave:
         send_settings_save();
         break;
+    case DashboardControl::DnsRefreshAdapters:
+        request_dns_load(true);
+        break;
+    case DashboardControl::DnsRestorePrevious:
+        begin_dns_restore_previous();
+        break;
+    case DashboardControl::DnsFlush:
+        request_dns_flush();
+        break;
+    case DashboardControl::DnsAdapterSelector:
+        if (!ui_state_.dns.operation_busy && !ui_state_.dns.adapters.empty()) {
+            ui_state_.dns.adapter_dropdown_open = !ui_state_.dns.adapter_dropdown_open;
+            if (ui_state_.dns.adapter_dropdown_open) {
+                // Keep the selected adapter visible when the list opens.
+                const std::size_t total = ui_state_.dns.adapters.size();
+                for (std::size_t i = 0; i < total; ++i) {
+                    if (ui_state_.dns.adapters[i].guid == ui_state_.dns.selected_adapter_guid) {
+                        const std::size_t page = i / 6;
+                        ui_state_.dns.adapter_dropdown_offset =
+                            std::min(page * 6, total > 0 ? total - 1 : 0);
+                        break;
+                    }
+                }
+            }
+        }
+        break;
+    case DashboardControl::DnsAdapterRow:
+        if (index < ui_state_.dns.adapters.size() && dns_controller_) {
+            const std::string guid = ui_state_.dns.adapters[index].guid;
+            ui_state_.dns.adapter_dropdown_open = false;
+            ui_state_.dns.selected_adapter_guid = guid;
+            ui_state_.dns.dns_loading = true;
+            ui_state_.dns.adapters_error.clear();
+            dns_controller_->request_select_adapter(guid);
+        }
+        break;
+    case DashboardControl::DnsAdapterListPrev:
+        if (ui_state_.dns.adapter_dropdown_offset >= 6) {
+            ui_state_.dns.adapter_dropdown_offset -= 6;
+        } else {
+            ui_state_.dns.adapter_dropdown_offset = 0;
+        }
+        break;
+    case DashboardControl::DnsAdapterListNext: {
+        const std::size_t total = ui_state_.dns.adapters.size();
+        if (total > ui_state_.dns.adapter_dropdown_offset + 6) {
+            ui_state_.dns.adapter_dropdown_offset += 6;
+        }
+        break;
+    }
+    case DashboardControl::DnsCatalogFilter:
+        if (index <= static_cast<std::size_t>(DnsCatalogFilter::Custom)) {
+            ui_state_.dns.category_filter = static_cast<DnsCatalogFilter>(index);
+            ui_state_.dns.catalog_page = 0;
+            ui_state_.dns.search_focus = false;
+            rebuild_dns_catalog_view();
+        }
+        break;
+    case DashboardControl::DnsProtocolFilter:
+        if (index <= static_cast<std::size_t>(DnsProtocolFilter::Ipv6)) {
+            ui_state_.dns.protocol_filter = static_cast<DnsProtocolFilter>(index);
+            ui_state_.dns.catalog_page = 0;
+            ui_state_.dns.search_focus = false;
+            rebuild_dns_catalog_view();
+        }
+        break;
+    case DashboardControl::DnsSearchField:
+        ui_state_.dns.search_focus = true;
+        ui_state_.dns.form.focus = 0;
+        break;
+    case DashboardControl::DnsSearchClear:
+        ui_state_.dns.search.clear();
+        ui_state_.dns.catalog_page = 0;
+        ui_state_.dns.search_focus = true;
+        rebuild_dns_catalog_view();
+        break;
+    case DashboardControl::DnsCatalogRow:
+        select_dns_catalog_entry(index);
+        break;
+    case DashboardControl::DnsCatalogPrev:
+        if (ui_state_.dns.catalog_page > 0) --ui_state_.dns.catalog_page;
+        ui_state_.dns.search_focus = false;
+        break;
+    case DashboardControl::DnsCatalogNext: {
+        const std::size_t total = ui_state_.dns.catalog_rows.size();
+        const std::size_t pages =
+            total == 0 ? 1 : (total + dns_catalog_page_size - 1) / dns_catalog_page_size;
+        if (ui_state_.dns.catalog_page + 1 < pages) ++ui_state_.dns.catalog_page;
+        ui_state_.dns.search_focus = false;
+        break;
+    }
+    case DashboardControl::DnsCatalogAdd:
+        begin_dns_form(false);
+        break;
+    case DashboardControl::DnsCatalogEdit:
+        begin_dns_form(true);
+        break;
+    case DashboardControl::DnsCatalogDelete:
+        delete_dns_catalog_entry();
+        break;
+    case DashboardControl::DnsCatalogRestoreBuiltins:
+        restore_dns_builtins();
+        break;
+    case DashboardControl::DnsIpv4Automatic:
+        set_dns_automatic(DnsProtocol::Ipv4);
+        break;
+    case DashboardControl::DnsIpv4Apply:
+        begin_dns_apply(true, false);
+        break;
+    case DashboardControl::DnsIpv6Automatic:
+        set_dns_automatic(DnsProtocol::Ipv6);
+        break;
+    case DashboardControl::DnsIpv6Apply:
+        begin_dns_apply(false, true);
+        break;
+    case DashboardControl::DnsApplyBoth:
+        begin_dns_apply(true, true);
+        break;
+    case DashboardControl::DnsConfirmApply:
+        confirm_dns_change();
+        break;
+    case DashboardControl::DnsConfirmCancel:
+        cancel_dns_confirmation();
+        break;
+    case DashboardControl::DnsFormName:
+        ui_state_.dns.form.focus = 1;
+        break;
+    case DashboardControl::DnsFormPrimary:
+        ui_state_.dns.form.focus = 2;
+        break;
+    case DashboardControl::DnsFormSecondary:
+        ui_state_.dns.form.focus = 3;
+        break;
+    case DashboardControl::DnsFormProtocolIpv4:
+        if (ui_state_.dns.form.editing_builtin) {
+            ui_state_.dns.form.error = L"The IP version of a built-in entry cannot be changed.";
+            break;
+        }
+        ui_state_.dns.form.protocol = DnsProtocol::Ipv4;
+        ui_state_.dns.form.error.clear();
+        break;
+    case DashboardControl::DnsFormProtocolIpv6:
+        if (ui_state_.dns.form.editing_builtin) {
+            ui_state_.dns.form.error = L"The IP version of a built-in entry cannot be changed.";
+            break;
+        }
+        ui_state_.dns.form.protocol = DnsProtocol::Ipv6;
+        ui_state_.dns.form.error.clear();
+        break;
+    case DashboardControl::DnsFormSave:
+        save_dns_form();
+        break;
+    case DashboardControl::DnsFormCancel:
+        ui_state_.dns.form = DnsFormUi{};
+        break;
     default:
         break;
     }
@@ -1452,6 +2328,14 @@ void AppWindow::on_mouse_move(LPARAM lparam) {
 void AppWindow::on_left_button_down(LPARAM lparam) {
     if (closing_ || !hwnd_) return;
     const DashboardHit hit = control_at(lparam);
+    if (ui_state_.dns.adapter_dropdown_open &&
+        hit.control != DashboardControl::DnsAdapterSelector &&
+        hit.control != DashboardControl::DnsAdapterRow &&
+        hit.control != DashboardControl::DnsAdapterListPrev &&
+        hit.control != DashboardControl::DnsAdapterListNext) {
+        ui_state_.dns.adapter_dropdown_open = false;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
     if (hit.control == DashboardControl::None) return;
     pressed_control_ = hit.control;
     pressed_index_ = hit.index;

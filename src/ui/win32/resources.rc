@@ -8,3 +8,7 @@
 // standalone EXE needs no sidecar files and works offline.
 IDR_FLAGS_PACK RCDATA "flags.pack"
 IDR_FLAGS_LICENSE RCDATA "flag-icons.LICENSE.txt"
+
+// Built-in DNS catalog supplied as mobin-dns-catalog-seed.json in the repository
+// root. Embedded so the standalone EXE has the catalog without sidecar files.
+IDR_DNS_CATALOG_SEED RCDATA "../../../mobin-dns-catalog-seed.json"

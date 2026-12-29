@@ -77,6 +77,18 @@ add_executable(mnm_flag_pack_tests test_flag_pack.cpp)
 target_link_libraries(mnm_flag_pack_tests PRIVATE mnm_application mnm_core)
 add_test(NAME mnm.flag_pack COMMAND mnm_flag_pack_tests)
 
+add_executable(mnm_dns_catalog_tests test_dns_catalog.cpp)
+target_link_libraries(mnm_dns_catalog_tests PRIVATE mnm_application mnm_core)
+add_test(NAME mnm.dns_catalog COMMAND mnm_dns_catalog_tests)
+
+add_executable(mnm_dns_manager_tests test_dns_manager.cpp)
+target_link_libraries(mnm_dns_manager_tests PRIVATE mnm_application mnm_core)
+add_test(NAME mnm.dns_manager COMMAND mnm_dns_manager_tests)
+
+add_executable(mnm_dns_controller_tests test_dns_controller.cpp)
+target_link_libraries(mnm_dns_controller_tests PRIVATE mnm_application mnm_core)
+add_test(NAME mnm.dns_controller COMMAND mnm_dns_controller_tests)
+
 add_executable(mnm_target_tests test_target.cpp)
 target_link_libraries(mnm_target_tests PRIVATE mnm_core)
 add_test(NAME mnm.target COMMAND mnm_target_tests)
