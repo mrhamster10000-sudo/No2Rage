@@ -1,2 +1,10 @@
+#include "resource_ids.h"
+
 // Application manifest resource: Per-Monitor V2 DPI awareness and Windows 10/11 compatibility.
 1 24 "app.manifest"
+
+// Bundled country flags (packed 64x48 PNGs, see src/app/flag_pack.cpp) and the
+// MIT license text for the flag-icons artwork. Both are embedded so the
+// standalone EXE needs no sidecar files and works offline.
+IDR_FLAGS_PACK RCDATA "flags.pack"
+IDR_FLAGS_LICENSE RCDATA "flag-icons.LICENSE.txt"

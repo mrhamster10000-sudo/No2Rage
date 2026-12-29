@@ -2,6 +2,7 @@
 
 #include "graphics_resources.hpp"
 #include "mnm/app/alert_diagnostics_model.hpp"
+#include "mnm/app/connection_info.hpp"
 #include "mnm/app/dashboard_model.hpp"
 #include "mnm/app/gui_settings.hpp"
 #include "mnm/app/history_quality_controller.hpp"
@@ -9,6 +10,7 @@
 
 #include <dwrite.h>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -18,6 +20,21 @@
 
 namespace mnm::ui::win32 {
 inline constexpr std::size_t target_page_size = 7;
+
+// Live "Connection Information" card state. `loading` is true while any
+// lookup (initial, cache hit, or manual Refresh) is pending; `result` holds
+// only the latest accepted provider response, and `last_success` records the
+// completion time of the latest successful lookup. A failed refresh replaces
+// the displayed result with the error instead of presenting old values as
+// current, while last_success remains available for the footer.
+struct ConnectionInfoUiState {
+    bool loading = false;
+    bool has_result = false;
+    bool result_ok = false;
+    ConnectionLookupResult result;
+    bool has_last_success = false;
+    std::chrono::system_clock::time_point last_success{};
+};
 
 struct DashboardUiState {
     bool host_ready = false;
@@ -44,6 +61,8 @@ struct DashboardUiState {
     std::size_t chart_legend_page = 0;
     // Persisted per-target chart colors mirrored from applied settings.
     std::map<std::string, std::uint32_t, std::less<>> target_colors;
+    // Public connection card on the Live view (async lookup, manual refresh).
+    ConnectionInfoUiState connection;
 };
 
 enum class DashboardViewMode { Live, History, Quality, Targets, Settings };
@@ -113,6 +132,7 @@ enum class DashboardControl {
     ChartLegend,
     ChartLegendPrev,
     ChartLegendNext,
+    ConnectionRefresh,
     TargetRow,
     TargetsPrev,
     TargetsNext,

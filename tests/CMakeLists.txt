@@ -69,6 +69,14 @@ add_executable(mnm_live_target_catalog_tests test_live_target_catalog.cpp)
 target_link_libraries(mnm_live_target_catalog_tests PRIVATE mnm_application mnm_core)
 add_test(NAME mnm.live_target_catalog COMMAND mnm_live_target_catalog_tests)
 
+add_executable(mnm_connection_info_tests test_connection_info.cpp)
+target_link_libraries(mnm_connection_info_tests PRIVATE mnm_application mnm_core)
+add_test(NAME mnm.connection_info COMMAND mnm_connection_info_tests)
+
+add_executable(mnm_flag_pack_tests test_flag_pack.cpp)
+target_link_libraries(mnm_flag_pack_tests PRIVATE mnm_application mnm_core)
+add_test(NAME mnm.flag_pack COMMAND mnm_flag_pack_tests)
+
 add_executable(mnm_target_tests test_target.cpp)
 target_link_libraries(mnm_target_tests PRIVATE mnm_core)
 add_test(NAME mnm.target COMMAND mnm_target_tests)

@@ -1,5 +1,7 @@
 #include "app_window.hpp"
 
+#include <objbase.h>
+
 #include <string>
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
@@ -8,11 +10,21 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
     // awareness is already fixed by the manifest) is harmless.
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-    mnm::ui::win32::AppWindow window;
-    std::wstring error;
-    if (!window.create(instance, show_command, error)) {
-        MessageBoxW(nullptr, error.c_str(), L"MOBIN Network Monitor", MB_OK | MB_ICONERROR);
-        return 1;
+    // WIC (used to decode the bundled flag PNGs) requires COM on the UI thread.
+    // Failure only disables flag artwork; the dashboard still runs.
+    const HRESULT com_result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+    int exit_code = 1;
+    {
+        mnm::ui::win32::AppWindow window;
+        std::wstring error;
+        if (window.create(instance, show_command, error)) {
+            exit_code = window.run_message_loop();
+        } else {
+            MessageBoxW(nullptr, error.c_str(), L"MOBIN Network Monitor", MB_OK | MB_ICONERROR);
+        }
     }
-    return window.run_message_loop();
+
+    if (SUCCEEDED(com_result)) CoUninitialize();
+    return exit_code;
 }

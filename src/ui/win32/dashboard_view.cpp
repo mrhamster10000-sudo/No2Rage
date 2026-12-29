@@ -202,6 +202,8 @@ struct Layout {
     D2D1_RECT_F chart_plot{};
     D2D1_RECT_F alerts_card{};
     D2D1_RECT_F diagnostics_card{};
+    D2D1_RECT_F connection_card{};
+    D2D1_RECT_F connection_refresh_button{};
     D2D1_RECT_F nav_live{};
     D2D1_RECT_F nav_history{};
     D2D1_RECT_F nav_quality{};
@@ -628,10 +630,23 @@ Layout compute_layout(float width, float height, const DashboardModel& model) no
     plot_top = std::min(plot_top, std::max(chart_top + 44.0f, bottom - 58.0f));
     layout.chart_plot = D2D1::RectF(left + 58.0f, plot_top, right - 18.0f, bottom - 28.0f);
 
+    // Right sidebar: compact Connection Information card first, then Alerts
+    // and Diagnostics sharing the remaining height.
     const float sidebar_available = std::max(120.0f, bottom - kStatusTop);
-    const float alerts_height = std::clamp((sidebar_available - kGap) * 0.44f, 150.0f, 320.0f);
-    const float alerts_bottom = std::min(bottom - 90.0f, kStatusTop + alerts_height);
-    layout.alerts_card = D2D1::RectF(sidebar_left, kStatusTop, full_right, alerts_bottom);
+    const float connection_height = std::clamp(sidebar_available * 0.30f, 152.0f, 172.0f);
+    layout.connection_card =
+        D2D1::RectF(sidebar_left, kStatusTop, full_right, kStatusTop + connection_height);
+    layout.connection_refresh_button =
+        D2D1::RectF(layout.connection_card.right - 12.0f - 66.0f, layout.connection_card.top + 5.0f,
+                    layout.connection_card.right - 12.0f, layout.connection_card.top + 25.0f);
+    // Alerts take precedence over Diagnostics for the remaining height, but
+    // Diagnostics always keeps enough room for its heading and one finding.
+    const float rest_top = layout.connection_card.bottom + kGap;
+    const float rest_available = std::max(100.0f, bottom - rest_top);
+    const float alerts_height = std::clamp(rest_available * 0.60f, 110.0f, 300.0f);
+    const float alerts_bottom =
+        std::max(rest_top + 96.0f, std::min(bottom - 144.0f, rest_top + alerts_height));
+    layout.alerts_card = D2D1::RectF(sidebar_left, rest_top, full_right, alerts_bottom);
     layout.diagnostics_card = D2D1::RectF(sidebar_left, alerts_bottom + kGap, full_right, bottom);
     return layout;
 }
@@ -1309,9 +1324,9 @@ void draw_diagnostics(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
     if (total == 0) {
         draw_text(target, brush, small_left, L"No diagnostic findings.",
                   D2D1::RectF(left, content_top + 4.0f, right, content_top + 22.0f), kTextSecondary);
-        draw_text(target, brush, small_left,
+        draw_text(target, brush, small_wrap_left,
                   L"Active and cleared findings appear while monitoring runs.",
-                  D2D1::RectF(left, content_top + 22.0f, right, content_top + 40.0f), kTextMuted);
+                  D2D1::RectF(left, content_top + 22.0f, right, content_top + 52.0f), kTextMuted);
     } else {
         std::size_t drawn = 0;
         auto draw_one = [&](const DiagnosticFinding& finding) {
@@ -2289,6 +2304,154 @@ void draw_quality_view(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
         const std::wstring poor = presentation.poor_hours.empty()
                                       ? L"None"
                                       : join_strings(presentation.poor_hours);
+void draw_flag_tile(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
+                    GraphicsResources& graphics, const D2D1_RECT_F& rect,
+                    const std::string& country_code) {
+    ID2D1Bitmap* bitmap = country_code.empty() ? nullptr : graphics.flag_bitmap(country_code);
+    if (bitmap) {
+        target->DrawBitmap(bitmap, rect, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        return;
+    }
+    // Unknown/unmapped country codes and unavailable artwork share one neutral
+    // placeholder tile instead of an emoji or an online image.
+    brush->SetColor(color(kCardBgDark));
+    target->FillRoundedRectangle(D2D1::RoundedRect(rect, 3.0f, 3.0f), brush);
+    brush->SetColor(color(kBorder));
+    target->DrawRoundedRectangle(D2D1::RoundedRect(rect, 3.0f, 3.0f), brush, 1.0f);
+}
+
+void draw_connection_info(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
+                          GraphicsResources& graphics, IDWriteTextFormat* section_format,
+                          IDWriteTextFormat* small_left, IDWriteTextFormat* small_bold_left,
+                          IDWriteTextFormat* small_wrap_left, IDWriteTextFormat* button_format,
+                          const Layout& layout, const DashboardUiState& ui, DashboardControl hot,
+                          DashboardControl pressed) {
+    const auto& card = layout.connection_card;
+    draw_card(target, brush, card);
+    const float left = card.left + 14.0f;
+    const float right = card.right - 14.0f;
+    const D2D1_RECT_F refresh = layout.connection_refresh_button;
+    draw_text(target, brush, section_format, L"CONNECTION INFORMATION",
+              D2D1::RectF(left, card.top + 8.0f, refresh.left - 6.0f, card.top + 24.0f),
+              kTextSecondary);
+    const bool refresh_enabled = !ui.closing && !ui.connection.loading;
+    draw_button(target, brush, button_format, refresh, L"Refresh", refresh_enabled,
+                hot == DashboardControl::ConnectionRefresh,
+                pressed == DashboardControl::ConnectionRefresh, pal().accent, pal().accent_hover,
+                pal().accent_pressed);
+    brush->SetColor(color(pal().divider));
+    target->DrawLine(D2D1::Point2F(left, card.top + 29.0f), D2D1::Point2F(right, card.top + 29.0f),
+                     brush, 1.0f);
+
+    const auto& conn = ui.connection;
+    const float footer_top = card.bottom - 22.0f;
+    const float footer_bottom = card.bottom - 5.0f;
+
+    // Initial lookup (no completed result yet).
+    if (!conn.has_result) {
+        draw_text(target, brush, small_left, L"Checking public IP information...",
+                  D2D1::RectF(left, card.top + 37.0f, right, card.top + 53.0f), kText);
+        draw_text(target, brush, small_left, L"Contacting api.ipify.org and ipwho.is.",
+                  D2D1::RectF(left, card.top + 54.0f, right, card.top + 70.0f), kTextMuted);
+        draw_text(target, brush, small_left, L"Approximate results appear here.",
+                  D2D1::RectF(left, card.top + 71.0f, right, card.top + 87.0f), kTextMuted);
+        draw_text(target, brush, small_left,
+                  conn.loading ? L"Lookup in progress..." : L"Waiting to start lookup.",
+                  D2D1::RectF(left, footer_top, right, footer_bottom), kTextSecondary);
+        return;
+    }
+
+    // Failed latest lookup: the previous values are not presented as current.
+    if (!conn.result_ok) {
+        const std::wstring error = conn.result.error.empty()
+                                       ? L"Could not retrieve public IP information."
+                                       : widen(conn.result.error);
+        draw_text(target, brush, small_wrap_left, error,
+                  D2D1::RectF(left, card.top + 36.0f, right, card.top + 94.0f), pal().danger_text);
+        std::wstring footer;
+        if (conn.loading) {
+            footer = L"Refreshing...";
+        } else if (conn.has_last_success) {
+            footer = L"Last successful update " + format_local_time(conn.last_success) +
+                     L" \u00B7 via ipify + ipwho.is";
+        } else {
+            footer = L"Not updated yet \u00B7 click Refresh to try again.";
+        }
+        draw_text(target, brush, small_left, footer,
+                  D2D1::RectF(left, footer_top, right, footer_bottom),
+                  conn.loading ? pal().info : kTextMuted);
+        return;
+    }
+
+    // Successful result: public IPv4 and IPv6 addresses for the detected families.
+    const auto& result = conn.result;
+    auto draw_ip_row = [&](float y, const wchar_t* label, const IpConnectionDetails& details) {
+        draw_text(target, brush, small_bold_left, label,
+                  D2D1::RectF(left, y, left + 38.0f, y + 15.0f), kTextMuted);
+        std::wstring value;
+        UINT32 value_color = kText;
+        if (details.state == IpInfoState::Ready) {
+            value = widen(details.ip);
+        } else if (details.state == IpInfoState::Failed) {
+            value = L"Lookup failed";
+            value_color = pal().danger_text;
+        } else {
+            value = L"Not available";
+            value_color = kTextMuted;
+        }
+        draw_text(target, brush, small_bold_left, value,
+                  D2D1::RectF(left + 38.0f, y, right, y + 15.0f), value_color);
+    };
+    draw_ip_row(card.top + 34.0f, L"IPv4", result.ipv4);
+    draw_ip_row(card.top + 49.0f, L"IPv6", result.ipv6);
+
+    // Single compact location/ISP block: IPv4 details when available, else IPv6.
+    const IpConnectionDetails* geo = connection_geo_source(result);
+    const bool geo_error = geo && !geo->geo_error.empty();
+    const std::wstring location = geo ? connection_location_text(*geo) : std::wstring();
+    const std::wstring network = geo ? connection_network_text(*geo) : std::wstring();
+    const std::string country_code = geo ? geo->country_code : std::string();
+    const D2D1_RECT_F flag_rect =
+        D2D1::RectF(left, card.top + 69.0f, left + 24.0f, card.top + 87.0f);
+    draw_flag_tile(target, brush, graphics, flag_rect, country_code);
+
+    const float detail_left = left + 32.0f;
+    draw_text(target, brush, small_bold_left, location.empty() ? L"Not reported" : location,
+              D2D1::RectF(detail_left, card.top + 67.0f, right, card.top + 82.0f),
+              location.empty() ? kTextSecondary : kText);
+    draw_text(target, brush, small_left,
+              geo_error      ? L"Approx. location unavailable"
+              : location.empty() ? L"Location not reported"
+                                 : L"Approximate IP-based location",
+              D2D1::RectF(detail_left, card.top + 81.0f, right, card.top + 96.0f),
+              geo_error ? kOrange : kTextMuted);
+
+    draw_text(target, brush, small_bold_left, network.empty() ? L"Not reported" : network,
+              D2D1::RectF(detail_left, card.top + 97.0f, right, card.top + 112.0f),
+              network.empty() ? kTextSecondary : kText);
+    draw_text(target, brush, small_left,
+              geo_error         ? L"Network lookup unavailable"
+              : network.empty() ? L"ISP / organization not reported"
+                                : L"ISP / organization \u00B7 provider-reported",
+              D2D1::RectF(detail_left, card.top + 111.0f, right, card.top + 126.0f),
+              geo_error ? kOrange : kTextMuted);
+
+    std::wstring footer;
+    if (conn.loading) {
+        footer = conn.has_last_success
+                     ? L"Refreshing... last update " + format_local_time(conn.last_success)
+                     : L"Refreshing...";
+    } else if (conn.has_last_success) {
+        // Persistent, compact disclosure that the card queried the external
+        // providers; the location row itself is labelled approximate IP-based.
+        footer = L"Last updated " + format_local_time(conn.last_success) +
+                 L" \u00B7 via ipify + ipwho.is";
+    } else {
+        footer = L"Last updated just now";
+    }
+    draw_text(target, brush, small_left, footer, D2D1::RectF(left, footer_top, right, footer_bottom),
+              conn.loading ? pal().info : kTextMuted);
+}
         draw_text(target, brush, small_bold_left, L"Recurring poor hours: " + recurring,
                   D2D1::RectF(info_left, page.info.top + 31.0f, info_right, page.info.top + 49.0f),
                   presentation.recurring_poor_hours.empty() ? kTextSecondary : pal().danger_text);
@@ -2320,6 +2483,10 @@ std::optional<D2D1_RECT_F> control_focus_rect(DashboardControl control, std::siz
     case DashboardControl::ViewTargets: return layout.nav_targets;
     case DashboardControl::ViewSettings: return layout.nav_settings;
     default: break;
+    }
+    if (hq.view == DashboardViewMode::Live && control == DashboardControl::ConnectionRefresh) {
+        if (!ui.closing && !ui.connection.loading) return layout.connection_refresh_button;
+        return std::nullopt;
     }
     switch (hq.view) {
     case DashboardViewMode::History: {
@@ -2583,6 +2750,9 @@ HRESULT DashboardView::render(GraphicsResources& graphics, const DashboardModel&
                              small_bold_left_format_, small_bold_right_format_, layout, model);
                 draw_chart(rt, br, section_format_, small_left_format_, small_right_format_,
                            center_format_, layout, model);
+                draw_connection_info(rt, br, graphics, section_format_, small_left_format_,
+                                     small_bold_left_format_, small_wrap_left_format_,
+                                     button_format_, layout, ui, hot, pressed);
                 draw_alerts(rt, br, section_format_, small_left_format_, small_right_format_,
                             small_bold_left_format_, small_wrap_left_format_, layout, alerts);
                 draw_diagnostics(rt, br, section_format_, small_left_format_, small_right_format_,
@@ -2655,6 +2825,10 @@ DashboardHit DashboardView::hit_test(float x_dip, float y_dip, float width_dip, 
     if (inside(layout.nav_settings)) return hit(DashboardControl::ViewSettings);
     if (inside(layout.start_button) && can_start(model, ui)) return hit(DashboardControl::Start);
     if (inside(layout.stop_button) && can_stop(model, ui)) return hit(DashboardControl::Stop);
+    if (history_quality.view == DashboardViewMode::Live && !ui.closing && !ui.connection.loading &&
+        inside(layout.connection_refresh_button)) {
+        return hit(DashboardControl::ConnectionRefresh);
+    }
     if (history_quality.view == DashboardViewMode::History) {
         const HistoryPageLayout page = compute_history_layout(width_dip, height_dip);
         const auto& current = history_quality.history;
@@ -2730,6 +2904,10 @@ std::vector<DashboardHit> DashboardView::focusable_controls(
     add(DashboardControl::ViewQuality);
     add(DashboardControl::ViewTargets);
     add(DashboardControl::ViewSettings);
+    if (history_quality.view == DashboardViewMode::Live && !ui.closing && !ui.connection.loading) {
+        const Layout layout = compute_layout(width_dip, height_dip, model);
+        add(DashboardControl::ConnectionRefresh);
+    }
     if (history_quality.view == DashboardViewMode::History) {
         add(DashboardControl::HistoryRange24h);
         add(DashboardControl::HistoryRange7d);

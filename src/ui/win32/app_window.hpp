@@ -3,6 +3,7 @@
 #include "dashboard_view.hpp"
 #include "monitoring_host.hpp"
 
+#include "mnm/app/connection_info_controller.hpp"
 #include "mnm/app/history_quality_controller.hpp"
 
 #include <cstddef>
@@ -39,6 +40,8 @@ private:
     void on_host_status_message();
     void on_history_quality_message();
     void on_host_operation_message();
+    void on_connection_info_message();
+    void request_connection_info(bool force_refresh);
     void on_char(WPARAM wparam);
     void on_key_down(WPARAM wparam);
     void on_timer(WPARAM wparam);
@@ -94,8 +97,10 @@ private:
     std::filesystem::path settings_path_;
     std::unique_ptr<MonitoringHost> host_;
     std::unique_ptr<HistoryQualityController> history_controller_;
+    std::unique_ptr<ConnectionInfoController> connection_controller_;
     std::uint64_t history_generation_ = 0;
     std::uint64_t quality_generation_ = 0;
+    std::uint64_t connection_generation_ = 0;
     std::uint64_t active_operation_id_ = 0;
     DashboardControl hot_control_ = DashboardControl::None;
     DashboardControl pressed_control_ = DashboardControl::None;

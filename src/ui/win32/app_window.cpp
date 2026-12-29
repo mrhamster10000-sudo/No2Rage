@@ -1,6 +1,8 @@
 #include "app_window.hpp"
 
+#include "mnm/app/connection_info.hpp"
 #include "mnm/app/gui_settings.hpp"
+#include "mnm/infrastructure/winhttp_client.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -27,6 +29,7 @@ constexpr UINT kMessageHostStatus = WM_APP + 2;
 constexpr UINT kMessageShutdownDone = WM_APP + 3;
 constexpr UINT kMessageHistoryQuality = WM_APP + 4;
 constexpr UINT kMessageHostOperation = WM_APP + 5;
+constexpr UINT kMessageConnectionInfo = WM_APP + 6;
 constexpr UINT_PTR kAnimationTimerId = 1;
 constexpr UINT kAnimationIntervalMs = 16;
 
@@ -126,6 +129,12 @@ AppWindow::~AppWindow() {
         history_controller_->cancel_all();
         history_controller_->stop();
         history_controller_.reset();
+    }
+    // Joined after the window is gone so closing never waits on a network
+    // timeout in front of the user.
+    if (connection_controller_) {
+        connection_controller_->stop();
+        connection_controller_.reset();
     }
     if (hwnd_ && IsWindow(hwnd_)) DestroyWindow(hwnd_);
     hwnd_ = nullptr;
@@ -302,6 +311,25 @@ bool AppWindow::create(HINSTANCE instance, int show_command, std::wstring& error
         history_quality_.quality = quality_failed;
     }
 
+    // Public IP / geolocation / ISP lookup for the Live Connection Information
+    // card. One background thread performs all HTTPS requests; only a single
+    // lookup runs at startup and further lookups happen only when the user
+    // clicks Refresh (no polling timer).
+    try {
+        const HWND window = hwnd_;
+        connection_controller_ = std::make_unique<ConnectionInfoController>(
+            std::make_unique<IpWhoIsConnectionProvider>(std::make_shared<WinHttpClient>()),
+            [window] { PostMessageW(window, kMessageConnectionInfo, 0, 0); });
+        request_connection_info(false);
+    } catch (const std::exception& exception) {
+        ui_state_.connection.loading = false;
+        ui_state_.connection.has_result = true;
+        ui_state_.connection.result_ok = false;
+        ui_state_.connection.result = ConnectionLookupResult{};
+        ui_state_.connection.result.error =
+            std::string("Connection lookup unavailable: ") + exception.what();
+    }
+
     ShowWindow(hwnd_, show_command);
     UpdateWindow(hwnd_);
     return true;
@@ -415,6 +443,9 @@ LRESULT AppWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     case kMessageHostOperation:
         on_host_operation_message();
+        return 0;
+    case kMessageConnectionInfo:
+        on_connection_info_message();
         return 0;
     case WM_CLOSE:
         if (closing_) return 0;
@@ -918,6 +949,49 @@ void AppWindow::trigger_view_transition(int direction) {
     start_animation_timer();
 }
 
+void AppWindow::request_connection_info(bool force_refresh) {
+    if (closing_) return;
+    auto& state = ui_state_.connection;
+    if (!connection_controller_) {
+        state.loading = false;
+        return;
+    }
+    state.loading = true;
+    try {
+        connection_generation_ = connection_controller_->request(force_refresh);
+    } catch (const std::exception& exception) {
+        state.loading = false;
+        state.has_result = true;
+        state.result_ok = false;
+        state.result = ConnectionLookupResult{};
+        state.result.error = std::string("Connection lookup unavailable: ") + exception.what();
+    }
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AppWindow::on_connection_info_message() {
+    if (closing_ || !connection_controller_) return;
+    bool changed = false;
+    if (auto update = connection_controller_->try_take()) {
+        if (update->generation == connection_generation_) {
+            auto& state = ui_state_.connection;
+            state.loading = false;
+            state.has_result = true;
+            state.result_ok = update->result.ok;
+            state.result = std::move(update->result);
+            if (state.result_ok) {
+                state.has_last_success = true;
+                state.last_success = update->completed_at;
+            }
+            changed = true;
+        }
+    }
+    if (changed) {
+        validate_focus();
+        if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+}
+
 void AppWindow::on_history_quality_message() {
     if (closing_) return;
     bool changed = false;
@@ -1204,6 +1278,9 @@ void AppWindow::activate_control(DashboardControl control, std::size_t index) {
         if (index < histories.size()) model_.toggle_series_visibility(histories[index].target_id);
         break;
     }
+    case DashboardControl::ConnectionRefresh:
+        request_connection_info(true);
+        break;
     case DashboardControl::ChartLegendPrev:
     case DashboardControl::ChartLegendNext: {
         float width_dip = 0.0f;
