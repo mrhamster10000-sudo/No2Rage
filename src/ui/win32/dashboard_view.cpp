@@ -33,6 +33,9 @@ constexpr float kBannerGap = 8.0f;
 constexpr float kContentGap = 10.0f;
 constexpr float kTableTitleHeight = 52.0f;
 constexpr float kRowHeight = 30.0f;
+constexpr float kLiveRowHeight = 36.0f;
+constexpr float kLiveDetailHeight = 58.0f;
+constexpr float kLiveToggleWidth = 104.0f;
 constexpr float kChartMinHeight = 160.0f;
 constexpr float kSidebarMinWidth = 300.0f;
 constexpr float kSidebarMaxWidth = 400.0f;
@@ -189,13 +192,21 @@ float g_hover_blend = 1.0f;
 #define kDisabledText (pal().disabled_text)
 #define kSeriesPalette (pal().series)
 
+struct LiveRowGeometry {
+    std::size_t target_index = 0;
+    float top = 0.0f;
+    float height = kLiveRowHeight;
+    bool expanded = false;
+    D2D1_RECT_F toggle{};
+    D2D1_RECT_F detail{};
+};
+
 struct Layout {
     D2D1_RECT_F title{};
     D2D1_RECT_F subtitle{};
-    D2D1_RECT_F state_pill{};
-    D2D1_RECT_F start_button{};
-    D2D1_RECT_F stop_button{};
-    D2D1_RECT_F kpi_status{};
+    D2D1_RECT_F toggle_button{};
+    D2D1_POINT_2F lamp_center{};
+    float lamp_radius = 5.0f;
     D2D1_RECT_F kpi_targets{};
     D2D1_RECT_F kpi_cycles{};
     D2D1_RECT_F banner{};
@@ -213,11 +224,19 @@ struct Layout {
     D2D1_RECT_F nav_dns{};
     D2D1_RECT_F nav_settings{};
     float table_first_row_y = 0.0f;
+    std::vector<LiveRowGeometry> live_rows;
     std::size_t table_visible_rows = 0;
     bool table_overflow = false;
     float table_overflow_y = 0.0f;
-    std::size_t chart_legend_rows = 0;
     std::size_t chart_legend_columns = 1;
+    std::size_t chart_legend_page = 0;
+    std::size_t chart_legend_page_count = 0;
+    std::size_t chart_legend_first = 0;
+    std::size_t chart_legend_count = 0;
+    D2D1_RECT_F chart_caption{};
+    D2D1_RECT_F chart_legend_page_label{};
+    D2D1_RECT_F chart_legend_prev{};
+    D2D1_RECT_F chart_legend_next{};
 };
 
 struct HistoryPageLayout {
@@ -250,6 +269,8 @@ struct TargetsPageLayout {
     D2D1_RECT_F name_field{};
     D2D1_RECT_F address_field{};
     D2D1_RECT_F enabled_box{};
+    std::array<D2D1_RECT_F, 8> color_swatches{};
+    D2D1_RECT_F color_default_button{};
     D2D1_RECT_F save_button{};
     D2D1_RECT_F delete_button{};
 };
@@ -333,6 +354,14 @@ TargetsPageLayout compute_targets_layout(float width, float height) noexcept {
                                      page.form.top + 180.0f);
     page.enabled_box = D2D1::RectF(field_left, page.form.top + 202.0f, field_left + 190.0f,
                                    page.form.top + 228.0f);
+    const float swatch_top = page.form.top + 254.0f;
+    for (std::size_t i = 0; i < page.color_swatches.size(); ++i) {
+        const float x = field_left + static_cast<float>(i) * 30.0f;
+        page.color_swatches[i] = D2D1::RectF(x, swatch_top, x + 24.0f, swatch_top + 24.0f);
+    }
+    page.color_default_button =
+        D2D1::RectF(field_left + 8.0f * 30.0f + 10.0f, swatch_top - 2.0f,
+                    field_left + 8.0f * 30.0f + 10.0f + 116.0f, swatch_top + 26.0f);
     page.delete_button = D2D1::RectF(field_left, page.form.bottom - 52.0f, field_left + 110.0f,
                                      page.form.bottom - 16.0f);
     page.save_button = D2D1::RectF(field_left + 122.0f, page.form.bottom - 52.0f,
@@ -667,30 +696,9 @@ std::wstring format_latency(const std::optional<ProbeLatency>& latency) {
     return format_number(std::chrono::duration<double, std::milli>(*latency).count(), 1);
 }
 
-std::wstring format_latency_triplet(const TargetMonitoringStatistics& statistics) {
-    if (!statistics.min_latency || !statistics.average_latency || !statistics.max_latency) return L"-";
-    return format_latency(statistics.min_latency) + L" / " + format_latency(statistics.average_latency) +
-           L" / " + format_latency(statistics.max_latency);
-}
-
-std::wstring format_jitter_pair(const TargetMonitoringStatistics& statistics) {
-    if (!statistics.average_jitter || !statistics.max_jitter) return L"-";
-    return format_latency(statistics.average_jitter) + L" / " + format_latency(statistics.max_jitter);
-}
-
 std::wstring target_label(const Target& target) {
     if (target.display_name == target.ipv4 || target.display_name.empty()) return widen(target.ipv4);
     return widen(target.display_name) + L" (" + widen(target.ipv4) + L")";
-}
-
-bool can_start(const DashboardModel& model, const DashboardUiState& ui) noexcept {
-    return ui.host_ready && !ui.host_running && !ui.command_pending && !ui.closing && !ui.host_error &&
-           model.run_state() != MonitoringRunState::Running;
-}
-
-bool can_stop(const DashboardModel& model, const DashboardUiState& ui) noexcept {
-    return ui.host_ready && (ui.host_running || model.run_state() == MonitoringRunState::Running) &&
-           !ui.command_pending && !ui.closing && !ui.host_error;
 }
 
 enum class LiveState { Starting, Error, Running, Stopped };
@@ -702,48 +710,20 @@ LiveState live_state(const DashboardModel& model, const DashboardUiState& ui) no
     return LiveState::Stopped;
 }
 
-const wchar_t* live_state_text(LiveState state) noexcept {
-    switch (state) {
-    case LiveState::Starting: return L"STARTING";
-    case LiveState::Error: return L"ERROR";
-    case LiveState::Running: return L"RUNNING";
-    case LiveState::Stopped: return L"STOPPED";
-    }
-    return L"STOPPED";
-}
-
-const wchar_t* live_state_short_text(LiveState state) noexcept {
-    switch (state) {
-    case LiveState::Starting: return L"Starting";
-    case LiveState::Error: return L"Error";
-    case LiveState::Running: return L"Running";
-    case LiveState::Stopped: return L"Stopped";
-    }
-    return L"Stopped";
-}
-
-UINT32 live_state_color(LiveState state) noexcept {
-    switch (state) {
-    case LiveState::Starting: return pal().text_secondary;
-    case LiveState::Error: return pal().danger_text;
-    case LiveState::Running: return pal().success;
-    case LiveState::Stopped: return pal().text_secondary;
-    }
-    return pal().text_secondary;
-}
-
-Layout compute_layout(float width, float height, const DashboardModel& model) noexcept {
+Layout compute_layout(float width, float height, const DashboardModel& model,
+                      const DashboardUiState& ui) noexcept {
     Layout layout;
     const float left = kMargin;
     const float full_right = std::max(left + 320.0f, width - kMargin);
     const float button_top = 17.0f;
 
-    layout.stop_button = D2D1::RectF(full_right - kButtonWidth, button_top, full_right,
-                                     button_top + kButtonHeight);
-    layout.start_button = D2D1::RectF(layout.stop_button.left - kButtonGap - kButtonWidth, button_top,
-                                      layout.stop_button.left - kButtonGap, button_top + kButtonHeight);
+    layout.toggle_button = D2D1::RectF(full_right - kButtonWidth, button_top, full_right,
+                                       button_top + kButtonHeight);
+    layout.lamp_radius = 5.0f;
+    layout.lamp_center =
+        D2D1::Point2F(layout.toggle_button.left - 22.0f, button_top + kButtonHeight * 0.5f);
     const float nav_width = 6.0f * kNavButtonWidth + 5.0f * kNavButtonGap;
-    const float nav_right = layout.start_button.left - kNavGap;
+    const float nav_right = layout.toggle_button.left - 42.0f;
     const float nav_left = nav_right - nav_width;
     layout.nav_live = D2D1::RectF(nav_left, kNavTop, nav_left + kNavButtonWidth,
                                   kNavTop + kNavButtonHeight);
@@ -764,29 +744,22 @@ Layout compute_layout(float width, float height, const DashboardModel& model) no
                                       kNavTop + kNavButtonHeight);
     const float header_right = std::max(left, nav_left - 12.0f);
     layout.title = D2D1::RectF(left + 14.0f, 7.0f, header_right, 35.0f);
-    layout.state_pill = D2D1::RectF(std::max(left + 14.0f, header_right - 118.0f), 34.0f,
-                                    header_right, 56.0f);
-    layout.subtitle = D2D1::RectF(left + 14.0f, 36.0f, std::max(left + 120.0f, layout.state_pill.left - 10.0f),
-                                  56.0f);
+    layout.subtitle = D2D1::RectF(left + 14.0f, 36.0f, header_right, 56.0f);
 
     const float sidebar_width = std::clamp(width * 0.29f, kSidebarMinWidth, kSidebarMaxWidth);
     const float content_right = std::max(left + 280.0f, full_right - sidebar_width - kSidebarGap);
     const float sidebar_left = content_right + kSidebarGap;
 
     const float kpi_total = content_right - left;
-    const float usable = std::max(120.0f, kpi_total - 2.0f * kKpiGap);
-    const float status_w = std::floor(usable * 0.36f);
-    const float targets_w = std::floor(usable * 0.26f);
-    const float cycles_w = usable - status_w - targets_w;
-    layout.kpi_status = D2D1::RectF(left, kStatusTop, left + status_w, kStatusTop + kKpiHeight);
-    layout.kpi_targets = D2D1::RectF(layout.kpi_status.right + kKpiGap, kStatusTop,
-                                     layout.kpi_status.right + kKpiGap + targets_w,
-                                     kStatusTop + kKpiHeight);
+    const float usable = std::max(120.0f, kpi_total - kKpiGap);
+    const float targets_w = std::floor(usable * 0.46f);
+    const float cycles_w = usable - targets_w;
+    layout.kpi_targets = D2D1::RectF(left, kStatusTop, left + targets_w, kStatusTop + kKpiHeight);
     layout.kpi_cycles = D2D1::RectF(layout.kpi_targets.right + kKpiGap, kStatusTop,
                                     layout.kpi_targets.right + kKpiGap + cycles_w,
                                     kStatusTop + kKpiHeight);
-    layout.banner = D2D1::RectF(left, layout.kpi_status.bottom + kBannerGap, content_right,
-                                layout.kpi_status.bottom + kBannerGap + kBannerHeight);
+    layout.banner = D2D1::RectF(left, layout.kpi_targets.bottom + kBannerGap, content_right,
+                                layout.kpi_targets.bottom + kBannerGap + kBannerHeight);
 
     const float right = content_right;
     const float content_top = layout.banner.bottom + kContentGap;
@@ -795,10 +768,16 @@ Layout compute_layout(float width, float height, const DashboardModel& model) no
     const std::size_t total_targets =
         model.has_snapshot() ? model.snapshot().targets.size() : static_cast<std::size_t>(0);
 
+    float desired_rows = 0.0f;
+    if (model.has_snapshot()) {
+        for (const auto& entry : model.snapshot().targets) {
+            desired_rows += kLiveRowHeight;
+            if (ui.live_rows.is_expanded(entry.target.id)) desired_rows += kLiveDetailHeight;
+        }
+    }
     float table_height = 82.0f;
     if (total_targets > 0) {
-        const float desired =
-            kTableTitleHeight + static_cast<float>(total_targets) * kRowHeight + 8.0f;
+        const float desired = kTableTitleHeight + desired_rows + 8.0f;
         const float max_by_space = std::max(90.0f, available - kGap - kChartMinHeight);
         table_height = std::clamp(desired, 90.0f, max_by_space);
         const float tight_max = std::max(90.0f, available - kGap - 110.0f);
@@ -807,19 +786,41 @@ Layout compute_layout(float width, float height, const DashboardModel& model) no
     layout.table_card = D2D1::RectF(left, content_top, right, content_top + table_height);
     layout.table_first_row_y = layout.table_card.top + kTableTitleHeight;
 
-    const float rows_space = table_height - kTableTitleHeight - 8.0f;
-    std::size_t fit_rows = rows_space >= kRowHeight
-                               ? static_cast<std::size_t>(rows_space / kRowHeight)
-                               : static_cast<std::size_t>(1);
-    fit_rows = std::max<std::size_t>(1, fit_rows);
-    if (total_targets > fit_rows && fit_rows > 1) {
-        layout.table_visible_rows = fit_rows - 1;
+    const float rows_space = std::max(0.0f, table_height - kTableTitleHeight - 8.0f);
+    float used = 0.0f;
+    if (model.has_snapshot()) {
+        const auto& targets = model.snapshot().targets;
+        for (std::size_t i = 0; i < targets.size(); ++i) {
+            const bool wanted_expanded = ui.live_rows.is_expanded(targets[i].target.id);
+            bool expanded = wanted_expanded;
+            float row_height = kLiveRowHeight + (expanded ? kLiveDetailHeight : 0.0f);
+            if (used + row_height > rows_space + 0.01f) {
+                if (!layout.live_rows.empty()) break;
+                // Preserve at least one compact row in a very tight window.
+                expanded = false;
+                row_height = kLiveRowHeight;
+            }
+            LiveRowGeometry row;
+            row.target_index = i;
+            row.top = layout.table_first_row_y + used;
+            row.height = row_height;
+            row.expanded = expanded;
+            row.toggle = D2D1::RectF(layout.table_card.right - 16.0f - kLiveToggleWidth,
+                                     row.top + 4.0f, layout.table_card.right - 16.0f,
+                                     row.top + 28.0f);
+            if (expanded) {
+                row.detail = D2D1::RectF(left + 16.0f, row.top + kLiveRowHeight - 2.0f,
+                                         layout.table_card.right - 16.0f,
+                                         row.top + row_height - 4.0f);
+            }
+            layout.live_rows.push_back(row);
+            used += row_height;
+        }
+    }
+    layout.table_visible_rows = layout.live_rows.size();
+    if (layout.live_rows.size() < total_targets) {
         layout.table_overflow = true;
-        layout.table_overflow_y = layout.table_first_row_y +
-                                  static_cast<float>(layout.table_visible_rows) * kRowHeight + 1.0f;
-    } else {
-        layout.table_visible_rows = std::min(total_targets, fit_rows);
-        if (total_targets == 0) layout.table_visible_rows = 0;
+        layout.table_overflow_y = layout.table_first_row_y + used + 1.0f;
     }
 
     const float chart_top = layout.table_card.bottom + kGap;
@@ -828,12 +829,27 @@ Layout compute_layout(float width, float height, const DashboardModel& model) no
     const float legend_width = std::max(60.0f, right - left - 32.0f);
     const std::size_t legend_columns =
         std::max<std::size_t>(1, static_cast<std::size_t>(legend_width / 150.0f));
-    const std::size_t legend_capacity = legend_columns * 2;
-    const std::size_t legend_visible = std::min(history_count, legend_capacity);
-    const std::size_t legend_rows =
-        legend_visible == 0 ? 0 : (legend_visible + legend_columns - 1) / legend_columns;
+    const ChartLegendPage legend =
+        chart_legend_page(history_count, legend_columns, live_chart_legend_rows, ui.chart_legend_page);
     layout.chart_legend_columns = legend_columns;
-    layout.chart_legend_rows = legend_rows;
+    layout.chart_legend_page = legend.page;
+    layout.chart_legend_page_count = legend.page_count;
+    layout.chart_legend_first = legend.first;
+    layout.chart_legend_count = legend.count;
+    const std::size_t legend_rows =
+        legend.count == 0 ? 0 : (legend.count + legend_columns - 1) / legend_columns;
+    const float card_right = right - 16.0f;
+    layout.chart_legend_next = D2D1::RectF(card_right - 24.0f, chart_top + 9.0f, card_right,
+                                           chart_top + 27.0f);
+    layout.chart_legend_prev = D2D1::RectF(layout.chart_legend_next.left - 30.0f, chart_top + 9.0f,
+                                           layout.chart_legend_next.left - 6.0f, chart_top + 27.0f);
+    layout.chart_legend_page_label = D2D1::RectF(layout.chart_legend_prev.left - 42.0f,
+                                                 chart_top + 11.0f, layout.chart_legend_prev.left - 6.0f,
+                                                 chart_top + 28.0f);
+    const bool paged = legend.page_count > 1;
+    layout.chart_caption = D2D1::RectF(
+        card_right - (paged ? 430.0f : 360.0f), chart_top + 11.0f,
+        paged ? layout.chart_legend_page_label.left - 8.0f : card_right, chart_top + 28.0f);
     float plot_top = chart_top + 34.0f + static_cast<float>(legend_rows) * 18.0f + 8.0f;
     plot_top = std::min(plot_top, std::max(chart_top + 44.0f, bottom - 58.0f));
     layout.chart_plot = D2D1::RectF(left + 58.0f, plot_top, right - 18.0f, bottom - 28.0f);
@@ -990,64 +1006,97 @@ ChartAxis chart_axis(double value) noexcept {
     return axis;
 }
 
-// Wrapped legend used by the live chart. Up to two rows are drawn; extra
-// targets are summarised as "+N more" so labels never overlap the plot.
-void draw_legend(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
-                 IDWriteTextFormat* small_format, const D2D1_RECT_F& card, float top_y,
-                 const std::vector<TargetPingHistory>& histories, std::size_t columns) {
-    if (histories.empty()) return;
+// Wrapped clickable legend used by the live chart. Two rows are shown per
+// page; every configured target is reachable through the legend pager.
+std::optional<D2D1_RECT_F> chart_legend_entry_rect(const D2D1_RECT_F& card, std::size_t columns,
+                                                   std::size_t visible_index) noexcept {
     const float left = card.left + 16.0f;
     const float width = std::max(60.0f, card.right - card.left - 32.0f);
     columns = std::max<std::size_t>(1, columns);
     const float slot = width / static_cast<float>(columns);
-    const std::size_t capacity = columns * 2;
-    const std::size_t shown = histories.size() > capacity ? capacity - 1 : histories.size();
-    for (std::size_t i = 0; i < shown; ++i) {
-        const std::size_t row = i / columns;
-        const std::size_t col = i % columns;
+    const std::size_t row = visible_index / columns;
+    const std::size_t col = visible_index % columns;
+    const float x = left + static_cast<float>(col) * slot;
+    const float y = card.top + 34.0f + static_cast<float>(row) * 18.0f;
+    return D2D1::RectF(x, y, x + slot - 4.0f, y + 18.0f);
+}
+
+void draw_legend(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
+                 IDWriteTextFormat* small_format, const Layout& layout,
+                 const std::vector<TargetPingHistory>& histories) {
+    if (histories.empty() || layout.chart_legend_count == 0) return;
+    const auto& card = layout.chart_card;
+    const float left = card.left + 16.0f;
+    const float width = std::max(60.0f, card.right - card.left - 32.0f);
+    const std::size_t columns = std::max<std::size_t>(1, layout.chart_legend_columns);
+    const float slot = width / static_cast<float>(columns);
+    for (std::size_t visible = 0; visible < layout.chart_legend_count; ++visible) {
+        const std::size_t i = layout.chart_legend_first + visible;
+        if (i >= histories.size()) break;
+        const std::size_t row = visible / columns;
+        const std::size_t col = visible % columns;
         const float x = left + static_cast<float>(col) * slot;
-        const float y = top_y + static_cast<float>(row) * 18.0f;
-        brush->SetColor(color(kSeriesPalette[i % std::size(kSeriesPalette)]));
-        target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + 4.0f, y + 9.0f), 3.5f, 3.5f), brush);
-        draw_text(target, brush, small_format, widen(histories[i].display_name),
-                  D2D1::RectF(x + 13.0f, y, x + slot - 8.0f, y + 18.0f), kTextSecondary);
-    }
-    if (histories.size() > shown) {
-        const std::size_t index = shown;
-        const std::size_t row = index / columns;
-        const std::size_t col = index % columns;
-        const float x = left + static_cast<float>(col) * slot;
-        const float y = top_y + static_cast<float>(row) * 18.0f;
-        draw_text(target, brush, small_format,
-                  L"+" + std::to_wstring(histories.size() - shown) + L" more",
-                  D2D1::RectF(x, y, x + slot - 8.0f, y + 18.0f), kTextMuted);
+        const float y = card.top + 34.0f + static_cast<float>(row) * 18.0f;
+        const auto& history = histories[i];
+        const UINT32 series_color = chart_series_color(history, i, kSeriesPalette);
+        const D2D1_POINT_2F dot_center = D2D1::Point2F(x + 5.0f, y + 9.0f);
+        if (history.visible) {
+            brush->SetColor(color(series_color));
+            target->FillEllipse(D2D1::Ellipse(dot_center, 3.5f, 3.5f), brush);
+            draw_text(target, brush, small_format, widen(history.display_name),
+                      D2D1::RectF(x + 14.0f, y, x + slot - 8.0f, y + 18.0f), kTextSecondary);
+        } else {
+            brush->SetColor(color(series_color, 0.55f));
+            target->DrawEllipse(D2D1::Ellipse(dot_center, 3.5f, 3.5f), brush, 1.2f);
+            brush->SetColor(color(kTextMuted, 0.9f));
+            target->DrawLine(D2D1::Point2F(x + 1.5f, y + 12.5f), D2D1::Point2F(x + 8.5f, y + 5.5f),
+                             brush, 1.2f);
+            draw_text(target, brush, small_format, widen(history.display_name),
+                      D2D1::RectF(x + 14.0f, y, x + slot - 8.0f, y + 18.0f), kTextMuted);
+        }
     }
 }
 
 void draw_chart(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, IDWriteTextFormat* section_format,
                 IDWriteTextFormat* small_left, IDWriteTextFormat* small_right,
-                IDWriteTextFormat* center_format, const Layout& layout, const DashboardModel& model) {
+                IDWriteTextFormat* center_format, const Layout& layout, const DashboardModel& model,
+                DashboardControl hot, DashboardControl pressed) {
     const auto& card = layout.chart_card;
     draw_card(target, brush, card);
     draw_text(target, brush, section_format, L"LATENCY HISTORY",
               D2D1::RectF(card.left + 16.0f, card.top + 11.0f, card.right - 280.0f, card.top + 28.0f),
               kTextSecondary);
     const std::wstring history_caption =
-        L"Last " + std::to_wstring(dashboard_max_ping_samples) + L" attempts per target \u00B7 ms";
-    draw_text(target, brush, small_right, history_caption,
-              D2D1::RectF(card.right - 290.0f, card.top + 11.0f, card.right - 16.0f, card.top + 28.0f),
-              kTextMuted);
-    draw_legend(target, brush, small_left, card, card.top + 34.0f, model.ping_histories(),
-                layout.chart_legend_columns);
+        L"Last " + std::to_wstring(dashboard_max_ping_samples) +
+        L" attempts per target \u00B7 click legend to show/hide";
+    draw_text(target, brush, small_right, history_caption, layout.chart_caption, kTextMuted);
+    if (layout.chart_legend_page_count > 1) {
+        const std::wstring page_label =
+            std::to_wstring(layout.chart_legend_page + 1) + L"/" +
+            std::to_wstring(layout.chart_legend_page_count);
+        draw_text(target, brush, small_right, page_label, layout.chart_legend_page_label, kTextMuted);
+        const bool has_prev = layout.chart_legend_page > 0;
+        const bool has_next = layout.chart_legend_page + 1 < layout.chart_legend_page_count;
+        draw_button(target, brush, center_format, layout.chart_legend_prev, L"<", has_prev,
+                    hot == DashboardControl::ChartLegendPrev, pressed == DashboardControl::ChartLegendPrev,
+                    kCardBgDark, kBorder, pal().accent_soft);
+        draw_button(target, brush, center_format, layout.chart_legend_next, L">", has_next,
+                    hot == DashboardControl::ChartLegendNext, pressed == DashboardControl::ChartLegendNext,
+                    kCardBgDark, kBorder, pal().accent_soft);
+    }
+    draw_legend(target, brush, small_left, layout, model.ping_histories());
 
     const auto& plot = layout.chart_plot;
     const float plot_width = std::max(1.0f, plot.right - plot.left);
     const float plot_height = std::max(1.0f, plot.bottom - plot.top);
 
     bool has_samples = false;
+    bool has_visible_series = false;
     bool has_valid = false;
     double max_latency = 0.0;
     for (const auto& history : model.ping_histories()) {
+        if (!history.visible) continue;
+        has_visible_series = true;
         for (const auto& sample : history.samples) {
             has_samples = true;
             if (sample.latency_ms) {
@@ -1097,8 +1146,8 @@ void draw_chart(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, IDWriteT
 
     for (std::size_t index = 0; index < model.ping_histories().size(); ++index) {
         const auto& history = model.ping_histories()[index];
-        if (history.samples.empty()) continue;
-        const UINT32 series_color = kSeriesPalette[index % std::size(kSeriesPalette)];
+        if (!history.visible || history.samples.empty()) continue;
+        const UINT32 series_color = chart_series_color(history, index, kSeriesPalette);
         const std::size_t count = history.samples.size();
         const std::size_t visible_slots = std::clamp<std::size_t>(count, 10, dashboard_max_ping_samples);
         const float denominator =
@@ -1109,6 +1158,7 @@ void draw_chart(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, IDWriteT
         bool have_last_valid = false;
         float last_valid_x = 0.0f;
         float last_valid_y = 0.0f;
+        brush->SetColor(color(series_color));
 
         for (std::size_t i = 0; i < count; ++i) {
             const std::size_t slot = visible_slots - count + i;
@@ -1118,6 +1168,7 @@ void draw_chart(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, IDWriteT
                 brush->SetColor(color(pal().danger_text, 0.85f));
                 const float y = std::max(plot.top + 2.0f, plot.bottom - 3.0f);
                 target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), 2.0f, 2.0f), brush);
+                brush->SetColor(color(series_color));
                 have_previous = false;
                 have_last_valid = false;
                 continue;
@@ -1125,7 +1176,6 @@ void draw_chart(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, IDWriteT
             const double clamped = std::clamp(*sample.latency_ms, 0.0, y_max);
             const float y = plot.bottom - static_cast<float>(clamped / y_max) * plot_height;
             if (have_previous) {
-                brush->SetColor(color(series_color));
                 target->DrawLine(D2D1::Point2F(previous_x, previous_y), D2D1::Point2F(x, y), brush, 2.0f);
             }
             previous_x = x;
@@ -1136,14 +1186,16 @@ void draw_chart(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, IDWriteT
             have_last_valid = true;
         }
         if (have_last_valid) {
-            brush->SetColor(color(series_color));
             target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(last_valid_x, last_valid_y), 3.5f, 3.5f), brush);
         }
     }
 
     if (!has_valid) {
-        const wchar_t* message = has_samples ? L"No successful ping samples yet."
-                                             : L"Start monitoring to collect live ping history.";
+        const wchar_t* message =
+            !model.ping_histories().empty() && !has_visible_series
+                ? L"All chart series are hidden. Click a legend item to show it."
+                : (has_samples ? L"No successful latency samples for visible series yet."
+                               : L"Start monitoring to collect live ping history.");
         draw_text(target, brush, center_format, message,
                   D2D1::RectF(plot.left + 12.0f, plot.top + 12.0f, plot.right - 12.0f, plot.bottom - 12.0f),
                   kTextSecondary);
@@ -1154,33 +1206,7 @@ void draw_kpi_strip(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
                     IDWriteTextFormat* kpi_label, IDWriteTextFormat* kpi_value,
                     IDWriteTextFormat* small_right, const Layout& layout,
                     const DashboardModel& model, const DashboardUiState& ui) {
-    const LiveState state = live_state(model, ui);
-    const UINT32 state_color = live_state_color(state);
-    const float pulse = clamp01(ui.state_pulse);
-
-    // Status KPI: tinted border + dot pulse briefly when the state changes.
-    {
-        const auto& card = layout.kpi_status;
-        draw_card(target, brush, card,
-                  lerp_color(kCardBg, state_color, pulse * 0.10f),
-                  lerp_color(kBorder, state_color, pulse * 0.80f));
-        draw_text(target, brush, kpi_label, L"STATUS",
-                  D2D1::RectF(card.left + 18.0f, card.top + 11.0f, card.right - 16.0f, card.top + 27.0f),
-                  kTextMuted);
-        const float cy = card.top + 44.0f;
-        brush->SetColor(color(state_color));
-        target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(card.left + 24.0f, cy), 5.0f, 5.0f), brush);
-        if (state == LiveState::Running) {
-            brush->SetColor(color(state_color, 0.28f + 0.22f * pulse));
-            target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(card.left + 24.0f, cy), 9.0f, 9.0f), brush);
-            brush->SetColor(color(state_color));
-            target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(card.left + 24.0f, cy), 5.0f, 5.0f), brush);
-        }
-        draw_text(target, brush, kpi_value, live_state_text(state),
-                  D2D1::RectF(card.left + 38.0f, card.top + 30.0f, card.right - 12.0f, card.top + 62.0f),
-                  state_color);
-    }
-
+    (void)ui;
     // Active targets KPI.
     {
         const auto& card = layout.kpi_targets;
@@ -1277,7 +1303,8 @@ void draw_banner(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
 void draw_targets(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
                   IDWriteTextFormat* section_format, IDWriteTextFormat* small_left,
                   IDWriteTextFormat* small_right, IDWriteTextFormat* small_bold_left,
-                  IDWriteTextFormat* small_bold_right, const Layout& layout, const DashboardModel& model) {
+                  IDWriteTextFormat* small_bold_right, const Layout& layout, const DashboardModel& model,
+                  const DashboardUiState& ui, DashboardControl hot, DashboardControl pressed) {
     const auto& card = layout.table_card;
     draw_card(target, brush, card);
     draw_text(target, brush, section_format, L"TARGETS",
@@ -1292,29 +1319,24 @@ void draw_targets(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
     }
 
     const float left = card.left + 16.0f;
-    const float width = std::max(100.0f, card.right - card.left - 32.0f);
+    const float right_edge = card.right - 16.0f;
+    const float width = std::max(100.0f, right_edge - left);
+    const float toggle_left = right_edge - kLiveToggleWidth;
     const float target_x = left;
-    const float status_x = left + width * 0.24f;
-    const float sent_x = left + width * 0.37f;
-    const float recv_x = left + width * 0.46f;
-    const float loss_x = left + width * 0.55f;
-    const float latency_x = left + width * 0.63f;
-    const float jitter_x = left + width * 0.83f;
-    const float right_edge = left + width;
-    const float col_gap = 6.0f;
+    const float ping_x = left + width * 0.38f;
+    const float loss_x = left + width * 0.57f;
+    const float jitter_x = left + width * 0.74f;
+    const float col_gap = 8.0f;
 
     const float header_top = card.top + 33.0f;
-    auto header = [&](float x, float next_x, const wchar_t* label, IDWriteTextFormat* format) {
-        draw_text(target, brush, format, label,
-                  D2D1::RectF(x, header_top, next_x - col_gap, header_top + 16.0f), kTextMuted);
-    };
-    header(target_x, status_x, L"TARGET", small_bold_left);
-    header(status_x, sent_x, L"STATUS", small_bold_left);
-    header(sent_x, recv_x, L"SENT", small_bold_right);
-    header(recv_x, loss_x, L"RECEIVED", small_bold_right);
-    header(loss_x, latency_x, L"LOSS", small_bold_right);
-    header(latency_x, jitter_x, L"MIN / AVG / MAX MS", small_bold_right);
-    header(jitter_x, right_edge, L"JITTER AVG/MAX MS", small_bold_right);
+    draw_text(target, brush, small_bold_left, L"TARGET",
+              D2D1::RectF(target_x, header_top, ping_x - col_gap, header_top + 16.0f), kTextMuted);
+    draw_text(target, brush, small_bold_right, L"CURRENT PING",
+              D2D1::RectF(ping_x, header_top, loss_x - col_gap, header_top + 16.0f), kTextMuted);
+    draw_text(target, brush, small_bold_right, L"PACKET LOSS",
+              D2D1::RectF(loss_x, header_top, jitter_x - col_gap, header_top + 16.0f), kTextMuted);
+    draw_text(target, brush, small_bold_right, L"JITTER",
+              D2D1::RectF(jitter_x, header_top, toggle_left - col_gap, header_top + 16.0f), kTextMuted);
 
     brush->SetColor(color(pal().divider));
     target->DrawLine(D2D1::Point2F(left, card.top + 51.0f), D2D1::Point2F(right_edge, card.top + 51.0f),
@@ -1330,11 +1352,12 @@ void draw_targets(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
     }
 
     const auto& targets = model.snapshot().targets;
-    for (std::size_t i = 0; i < layout.table_visible_rows && i < targets.size(); ++i) {
-        const auto& entry = targets[i];
-        const float row_y = layout.table_first_row_y + static_cast<float>(i) * kRowHeight;
-        const D2D1_RECT_F row_rect = D2D1::RectF(left, row_y + 4.0f, right_edge, row_y + 24.0f);
-        const D2D1_RECT_F status_cell = D2D1::RectF(status_x, row_rect.top, sent_x - col_gap, row_rect.bottom);
+    for (std::size_t r = 0; r < layout.live_rows.size(); ++r) {
+        const LiveRowGeometry& geometry = layout.live_rows[r];
+        if (geometry.target_index >= targets.size()) break;
+        const auto& entry = targets[geometry.target_index];
+        const float row_top = geometry.top;
+        const D2D1_RECT_F row_rect = D2D1::RectF(left, row_top + 6.0f, right_edge, row_top + 30.0f);
 
         std::wstring status = L"Disabled";
         UINT32 status_color = kTextMuted;
@@ -1347,7 +1370,7 @@ void draw_targets(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
         }
         brush->SetColor(color(status_color));
         target->FillEllipse(
-            D2D1::Ellipse(D2D1::Point2F(status_cell.left + 3.0f, (row_rect.top + row_rect.bottom) * 0.5f),
+            D2D1::Ellipse(D2D1::Point2F(left + 4.0f, (row_rect.top + row_rect.bottom) * 0.5f),
                           3.0f, 3.0f),
             brush);
 
@@ -1356,28 +1379,77 @@ void draw_targets(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
             draw_text(target, brush, format, text,
                       D2D1::RectF(x, row_rect.top, next_x - col_gap, row_rect.bottom), rgb);
         };
-        cell(target_x, status_x, small_left, target_label(entry.target), kText);
-        cell(status_x + 12.0f, sent_x, small_left, status, status_color);
-        cell(sent_x, recv_x, small_right, std::to_wstring(entry.statistics.attempted), kText);
-        cell(recv_x, loss_x, small_right, std::to_wstring(entry.statistics.successful), kText);
-        cell(loss_x, latency_x, small_right,
+        cell(target_x + 14.0f, ping_x, small_left, target_label(entry.target), kText);
+        const std::wstring ping = format_latency(entry.last_probe ? entry.last_probe->latency
+                                                                  : std::nullopt);
+        cell(ping_x, loss_x, small_right, ping, kText);
+        cell(loss_x, jitter_x, small_right,
              format_number(entry.statistics.packet_loss_percent, 1) + L"%", kText);
-        cell(latency_x, jitter_x, small_right, format_latency_triplet(entry.statistics), kText);
-        cell(jitter_x, right_edge, small_right, format_jitter_pair(entry.statistics), kText);
+        cell(jitter_x, toggle_left, small_right,
+             format_latency(entry.statistics.average_jitter), kText);
 
-        if (i + 1 < layout.table_visible_rows && i + 1 < targets.size()) {
+        // Per-row eye / Show More toggle.
+        const bool row_hot = hot == DashboardControl::LiveRowToggle;
+        const bool row_pressed = pressed == DashboardControl::LiveRowToggle;
+        brush->SetColor(color(row_pressed ? pal().accent_soft
+                                          : (row_hot ? lerp_color(kCardBgDark, kBorder, 0.65f * g_hover_blend)
+                                                     : kCardBgDark)));
+        target->FillRoundedRectangle(D2D1::RoundedRect(geometry.toggle, 6.0f, 6.0f), brush);
+        brush->SetColor(color(row_hot ? pal().focus_ring : pal().divider));
+        target->DrawRoundedRectangle(D2D1::RoundedRect(geometry.toggle, 6.0f, 6.0f), brush, 1.0f);
+        const float eye_cx = geometry.toggle.left + 14.0f;
+        const float eye_cy = (geometry.toggle.top + geometry.toggle.bottom) * 0.5f;
+        brush->SetColor(color(kBlue));
+        target->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(eye_cx, eye_cy), 6.5f, 4.0f), brush, 1.2f);
+        target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(eye_cx, eye_cy), 2.1f, 2.1f), brush);
+        draw_text(target, brush, small_bold_left, geometry.expanded ? L"Hide" : L"Show More",
+                  D2D1::RectF(geometry.toggle.left + 26.0f, geometry.toggle.top,
+                              geometry.toggle.right - 6.0f, geometry.toggle.bottom),
+                  kBlue);
+
+        if (geometry.expanded) {
+            const auto& detail = geometry.detail;
+            brush->SetColor(color(kCardBgDark));
+            target->FillRoundedRectangle(D2D1::RoundedRect(detail, 6.0f, 6.0f), brush);
+            brush->SetColor(color(pal().divider, 0.9f));
+            target->DrawRoundedRectangle(D2D1::RoundedRect(detail, 6.0f, 6.0f), brush, 1.0f);
+            const float detail_left = detail.left + 12.0f;
+            const float detail_right = detail.right - 12.0f;
+            const std::wstring line1 =
+                L"LATENCY MIN " + format_latency(entry.statistics.min_latency) + L"  \u00B7  AVG " +
+                format_latency(entry.statistics.average_latency) + L"  \u00B7  MAX " +
+                format_latency(entry.statistics.max_latency) + L" ms    \u00B7    SENT " +
+                std::to_wstring(entry.statistics.attempted) + L"  \u00B7  RECEIVED " +
+                std::to_wstring(entry.statistics.successful) + L"    \u00B7    JITTER AVG " +
+                format_latency(entry.statistics.average_jitter) + L"  \u00B7  MAX " +
+                format_latency(entry.statistics.max_jitter) + L" ms";
+            const std::wstring line2 =
+                L"STATUS " + status + L"    \u00B7    ADDRESS " + widen(entry.target.ipv4) +
+                L"    \u00B7    TIMEOUT " + std::to_wstring(entry.target.timeout.count()) +
+                L" ms    \u00B7    TIMEOUTS " + std::to_wstring(entry.statistics.timeouts) +
+                L"  \u00B7  ERRORS " + std::to_wstring(entry.statistics.errors);
+            draw_text(target, brush, small_left, line1,
+                      D2D1::RectF(detail_left, detail.top + 6.0f, detail_right, detail.top + 24.0f),
+                      kText);
+            draw_text(target, brush, small_left, line2,
+                      D2D1::RectF(detail_left, detail.top + 25.0f, detail_right, detail.top + 43.0f),
+                      kTextSecondary);
+        }
+
+        if (r + 1 < layout.live_rows.size()) {
             brush->SetColor(color(pal().divider));
-            target->DrawLine(D2D1::Point2F(left, row_y + kRowHeight),
-                             D2D1::Point2F(right_edge, row_y + kRowHeight), brush, 1.0f);
+            target->DrawLine(D2D1::Point2F(left, row_top + geometry.height),
+                             D2D1::Point2F(right_edge, row_top + geometry.height), brush, 1.0f);
         }
     }
 
     if (layout.table_overflow) {
-        const std::size_t hidden = targets.size() - layout.table_visible_rows;
+        const std::size_t hidden = targets.size() - layout.live_rows.size();
         draw_text(target, brush, small_left, L"+" + std::to_wstring(hidden) + L" more targets",
                   D2D1::RectF(left, layout.table_overflow_y, right_edge, layout.table_overflow_y + 17.0f),
                   kTextSecondary);
     }
+    (void)ui;
 }
 
 std::wstring format_local_time(std::chrono::system_clock::time_point at) {
@@ -1666,8 +1738,7 @@ std::wstring history_summary_text(const HistoryQualityUiState& hq) {
 }
 
 bool targets_are_editable(const DashboardUiState& ui, const TargetsUiState& state) noexcept {
-    return ui.host_ready && !ui.host_running && !ui.command_pending && !ui.host_error &&
-           !ui.closing && !state.busy;
+    return ui.host_ready && !ui.command_pending && !ui.host_error && !ui.closing && !state.busy;
 }
 
 bool settings_are_editable(const DashboardUiState& ui, const SettingsUiState& state) noexcept {
@@ -1745,8 +1816,7 @@ void draw_targets_view(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
     } else if (!ui.host_ready) {
         summary = L"Waiting for monitoring session...";
     } else if (ui.host_running) {
-        summary = L"Monitoring is running - stop it to add, edit, delete or disable targets.";
-        summary_color = kOrange;
+        summary = L"Monitoring is running \u2014 target changes apply live without stopping.";
     } else {
         summary = L"Add IPv4 or domain targets. Changes persist immediately in SQLite.";
     }
@@ -1847,11 +1917,52 @@ void draw_targets_view(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
     draw_checkbox(target, brush, small_left, page.enabled_box, L"Enabled", state.enabled, editable,
                   hot == DashboardControl::TargetEnabled);
 
+    // Per-target latency chart color picker (existing targets only).
+    const bool color_editable = editable && !add_mode;
+    std::optional<std::uint32_t> selected_color;
+    if (!add_mode) {
+        const auto found = ui.target_colors.find(narrow_utf8(state.edit_id));
+        if (found != ui.target_colors.end()) selected_color = found->second;
+    }
+    draw_text(target, brush, small_bold_left, L"CHART COLOR",
+              D2D1::RectF(page.form.left + 24.0f, page.form.top + 232.0f,
+                          page.form.right - 24.0f, page.form.top + 248.0f),
+              kTextMuted);
+    if (add_mode) {
+        draw_text(target, brush, small_right, L"Save the target first to customize its chart color",
+                  D2D1::RectF(page.color_default_button.left, page.form.top + 232.0f,
+                              page.form.right - 24.0f, page.form.top + 248.0f),
+                  kTextMuted);
+    }
+    for (std::size_t i = 0; i < page.color_swatches.size(); ++i) {
+        const auto& swatch = page.color_swatches[i];
+        const UINT32 swatch_color = live_chart_preset_colors[i];
+        const bool selected = selected_color && *selected_color == swatch_color;
+        brush->SetColor(color(color_editable ? swatch_color : kDisabledBg));
+        target->FillRoundedRectangle(D2D1::RoundedRect(swatch, 5.0f, 5.0f), brush);
+        if (selected) {
+            brush->SetColor(color(pal().focus_ring));
+            target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(swatch.left - 2.0f, swatch.top - 2.0f,
+                                                                        swatch.right + 2.0f, swatch.bottom + 2.0f),
+                                                           6.0f, 6.0f),
+                                         brush, 2.0f);
+        } else {
+            brush->SetColor(color(color_editable ? kBorder : kDisabledBorder));
+            target->DrawRoundedRectangle(D2D1::RoundedRect(swatch, 5.0f, 5.0f), brush, 1.0f);
+        }
+    }
+    const bool default_selected = !selected_color.has_value();
+    draw_button(target, brush, button_format, page.color_default_button, L"Default",
+                color_editable, hot == DashboardControl::TargetColorDefault,
+                pressed == DashboardControl::TargetColorDefault,
+                default_selected ? kBlue : kCardBgDark,
+                default_selected ? kBlueHover : kBorder, kBluePressed);
+
     draw_text(target, brush, wrap_format,
               state.message.empty()
-                  ? L"Addresses are validated and duplicates are rejected. The current probe timeout is applied to new targets."
+                  ? L"Addresses are validated and duplicates are rejected. Changes apply immediately, even while monitoring runs."
                   : widen(state.message),
-              D2D1::RectF(page.form.left + 24.0f, page.form.top + 244.0f,
+              D2D1::RectF(page.form.left + 24.0f, page.form.top + 288.0f,
                           page.form.right - 24.0f, page.save_button.top - 8.0f),
               state.message.empty() ? kTextMuted
                                     : (state.message_error ? pal().danger_text : kGreen));
@@ -3406,10 +3517,9 @@ std::optional<D2D1_RECT_F> control_focus_rect(DashboardControl control, std::siz
                                                const HistoryQualityUiState& hq,
                                                const TargetsUiState& targets,
                                                const SettingsUiState& settings) {
-    const Layout layout = compute_layout(width, height, model);
+    const Layout layout = compute_layout(width, height, model, ui);
     switch (control) {
-    case DashboardControl::Start: return layout.start_button;
-    case DashboardControl::Stop: return layout.stop_button;
+    case DashboardControl::ToggleMonitoring: return layout.toggle_button;
     case DashboardControl::ViewLive: return layout.nav_live;
     case DashboardControl::ViewHistory: return layout.nav_history;
     case DashboardControl::ViewQuality: return layout.nav_quality;
@@ -3418,8 +3528,30 @@ std::optional<D2D1_RECT_F> control_focus_rect(DashboardControl control, std::siz
     case DashboardControl::ViewSettings: return layout.nav_settings;
     default: break;
     }
-    if (hq.view == DashboardViewMode::Live && control == DashboardControl::ConnectionRefresh) {
-        if (!ui.closing && !ui.connection.loading) return layout.connection_refresh_button;
+    if (hq.view == DashboardViewMode::Live) {
+        if (control == DashboardControl::ConnectionRefresh) {
+            if (!ui.closing && !ui.connection.loading) return layout.connection_refresh_button;
+            return std::nullopt;
+        }
+        if (control == DashboardControl::LiveRowToggle) {
+            for (const auto& row : layout.live_rows) {
+                if (row.target_index == index) return row.toggle;
+            }
+        }
+        if (control == DashboardControl::ChartLegend) {
+            if (index >= layout.chart_legend_first &&
+                index < layout.chart_legend_first + layout.chart_legend_count) {
+                return chart_legend_entry_rect(layout.chart_card, layout.chart_legend_columns,
+                                               index - layout.chart_legend_first);
+            }
+        }
+        if (control == DashboardControl::ChartLegendPrev && layout.chart_legend_page > 0) {
+            return layout.chart_legend_prev;
+        }
+        if (control == DashboardControl::ChartLegendNext &&
+            layout.chart_legend_page + 1 < layout.chart_legend_page_count) {
+            return layout.chart_legend_next;
+        }
         return std::nullopt;
     }
     switch (hq.view) {
@@ -3455,6 +3587,10 @@ std::optional<D2D1_RECT_F> control_focus_rect(DashboardControl control, std::siz
         if (control == DashboardControl::TargetFieldName) return page.name_field;
         if (control == DashboardControl::TargetFieldAddress) return page.address_field;
         if (control == DashboardControl::TargetEnabled) return page.enabled_box;
+        if (control == DashboardControl::TargetColorDefault) return page.color_default_button;
+        if (control == DashboardControl::TargetColor && index < page.color_swatches.size()) {
+            return page.color_swatches[index];
+        }
         if (control == DashboardControl::TargetsDelete) return page.delete_button;
         if (control == DashboardControl::TargetsSave) return page.save_button;
         break;
@@ -3625,7 +3761,7 @@ HRESULT DashboardView::render(GraphicsResources& graphics, const DashboardModel&
             const D2D1_SIZE_F size = rt->GetSize();
             const float width = size.width;
             const float height = size.height;
-            const Layout layout = compute_layout(width, height, model);
+            const Layout layout = compute_layout(width, height, model, ui);
             const DashboardViewMode view = history_quality.view;
 
             // ---- Header band: brand identity, monitoring state, navigation ----
@@ -3646,14 +3782,27 @@ HRESULT DashboardView::render(GraphicsResources& graphics, const DashboardModel&
             if (view == DashboardViewMode::Dns) subtitle = L"DNS Manager";
             if (view == DashboardViewMode::Settings) subtitle = L"Settings";
             draw_text(rt, br, small_left_format_, subtitle,
-                      D2D1::RectF(kMargin + 14.0f, 36.0f, layout.state_pill.left - 10.0f, 56.0f),
+                      D2D1::RectF(kMargin + 14.0f, 36.0f, layout.nav_live.left - 12.0f, 56.0f),
                       pal().text_secondary);
 
-            const LiveState header_state = live_state(model, ui);
-            const D2D1_RECT_F pill_rect =
-                D2D1::RectF(layout.state_pill.left, 15.0f, layout.state_pill.right, 39.0f);
-            draw_pill(rt, br, pill_format_, pill_rect, live_state_short_text(header_state),
-                      live_state_color(header_state));
+            // Small service lamp: green when monitoring is active, gray when
+            // stopped/unavailable.
+            const MonitoringToggleState toggle = monitoring_toggle_state(
+                ui.host_ready, ui.host_running, ui.command_pending, ui.closing, ui.host_error);
+            {
+                const float radius = layout.lamp_radius;
+                br->SetColor(color(pal().border, 0.9f));
+                rt->DrawEllipse(D2D1::Ellipse(layout.lamp_center, radius + 2.5f, radius + 2.5f),
+                                br, 1.0f);
+                if (toggle.lamp_green) {
+                    const float pulse = clamp01(ui.state_pulse);
+                    br->SetColor(color(pal().success, 0.18f + 0.20f * pulse));
+                    rt->FillEllipse(D2D1::Ellipse(layout.lamp_center, radius + 5.0f, radius + 5.0f),
+                                    br);
+                }
+                br->SetColor(color(toggle.lamp_green ? pal().success : pal().text_muted));
+                rt->FillEllipse(D2D1::Ellipse(layout.lamp_center, radius, radius), br);
+            }
 
             draw_nav_item(rt, br, button_format_, layout.nav_live, L"Live",
                           view == DashboardViewMode::Live, hot == DashboardControl::ViewLive,
@@ -3674,12 +3823,12 @@ HRESULT DashboardView::render(GraphicsResources& graphics, const DashboardModel&
                           view == DashboardViewMode::Settings, hot == DashboardControl::ViewSettings,
                           pressed == DashboardControl::ViewSettings);
 
-            draw_button(rt, br, button_format_, layout.start_button, L"Start", can_start(model, ui),
-                        hot == DashboardControl::Start, pressed == DashboardControl::Start,
-                        pal().accent, pal().accent_hover, pal().accent_pressed);
-            draw_button(rt, br, button_format_, layout.stop_button, L"Stop", can_stop(model, ui),
-                        hot == DashboardControl::Stop, pressed == DashboardControl::Stop,
-                        pal().danger, pal().danger_hover, pal().danger_pressed);
+            draw_button(rt, br, button_format_, layout.toggle_button, toggle.label(), toggle.enabled,
+                        hot == DashboardControl::ToggleMonitoring,
+                        pressed == DashboardControl::ToggleMonitoring,
+                        toggle.active ? pal().danger : pal().accent,
+                        toggle.active ? pal().danger_hover : pal().accent_hover,
+                        toggle.active ? pal().danger_pressed : pal().accent_pressed);
 
             // ---- Content: view transition offset and fade ----
             const float slide = std::clamp(ui.view_slide, -24.0f, 24.0f);
@@ -3689,9 +3838,10 @@ HRESULT DashboardView::render(GraphicsResources& graphics, const DashboardModel&
                                model, ui);
                 draw_banner(rt, br, small_left_format_, layout, model, ui);
                 draw_targets(rt, br, section_format_, small_left_format_, small_right_format_,
-                             small_bold_left_format_, small_bold_right_format_, layout, model);
+                             small_bold_left_format_, small_bold_right_format_, layout, model, ui, hot,
+                             pressed);
                 draw_chart(rt, br, section_format_, small_left_format_, small_right_format_,
-                           center_format_, layout, model);
+                           center_format_, layout, model, hot, pressed);
                 draw_connection_info(rt, br, graphics, section_format_, small_left_format_,
                                      small_bold_left_format_, small_wrap_left_format_,
                                      button_format_, layout, ui, hot, pressed);
@@ -3758,7 +3908,7 @@ DashboardHit DashboardView::hit_test(float x_dip, float y_dip, float width_dip, 
                                      const HistoryQualityUiState& history_quality,
                                      const TargetsUiState& targets,
                                      const SettingsUiState& settings) const noexcept {
-    const Layout layout = compute_layout(width_dip, height_dip, model);
+    const Layout layout = compute_layout(width_dip, height_dip, model, ui);
     auto inside = [&](const D2D1_RECT_F& rect) {
         return x_dip >= rect.left && x_dip <= rect.right && y_dip >= rect.top && y_dip <= rect.bottom;
     };
@@ -3771,13 +3921,36 @@ DashboardHit DashboardView::hit_test(float x_dip, float y_dip, float width_dip, 
     if (inside(layout.nav_targets)) return hit(DashboardControl::ViewTargets);
     if (inside(layout.nav_dns)) return hit(DashboardControl::ViewDns);
     if (inside(layout.nav_settings)) return hit(DashboardControl::ViewSettings);
-    if (inside(layout.start_button) && can_start(model, ui)) return hit(DashboardControl::Start);
-    if (inside(layout.stop_button) && can_stop(model, ui)) return hit(DashboardControl::Stop);
-    if (history_quality.view == DashboardViewMode::Live && !ui.closing && !ui.connection.loading &&
-        inside(layout.connection_refresh_button)) {
-        return hit(DashboardControl::ConnectionRefresh);
+    if (inside(layout.toggle_button) &&
+        monitoring_toggle_state(ui.host_ready, ui.host_running, ui.command_pending, ui.closing,
+                                ui.host_error)
+            .enabled) {
+        return hit(DashboardControl::ToggleMonitoring);
     }
-    if (history_quality.view == DashboardViewMode::History) {
+    if (history_quality.view == DashboardViewMode::Live) {
+        if (!ui.closing && !ui.connection.loading && inside(layout.connection_refresh_button)) {
+            return hit(DashboardControl::ConnectionRefresh);
+        }
+        for (const auto& row : layout.live_rows) {
+            if (inside(row.toggle)) return hit(DashboardControl::LiveRowToggle, row.target_index);
+        }
+        if (layout.chart_legend_page_count > 1) {
+            if (layout.chart_legend_page > 0 && inside(layout.chart_legend_prev)) {
+                return hit(DashboardControl::ChartLegendPrev);
+            }
+            if (layout.chart_legend_page + 1 < layout.chart_legend_page_count &&
+                inside(layout.chart_legend_next)) {
+                return hit(DashboardControl::ChartLegendNext);
+            }
+        }
+        for (std::size_t visible = 0; visible < layout.chart_legend_count; ++visible) {
+            const auto rect = chart_legend_entry_rect(layout.chart_card, layout.chart_legend_columns,
+                                                      visible);
+            if (rect && inside(*rect)) {
+                return hit(DashboardControl::ChartLegend, layout.chart_legend_first + visible);
+            }
+        }
+    } else if (history_quality.view == DashboardViewMode::History) {
         const HistoryPageLayout page = compute_history_layout(width_dip, height_dip);
         const auto& current = history_quality.history;
         const bool prev_enabled = current && !history_quality.history_loading &&
@@ -3818,7 +3991,13 @@ DashboardHit DashboardView::hit_test(float x_dip, float y_dip, float width_dip, 
         if (inside(page.name_field)) return hit(DashboardControl::TargetFieldName);
         if (inside(page.address_field)) return hit(DashboardControl::TargetFieldAddress);
         if (inside(page.enabled_box)) return hit(DashboardControl::TargetEnabled);
-        if (!targets.edit_id.empty() && inside(page.delete_button)) return hit(DashboardControl::TargetsDelete);
+        if (!targets.edit_id.empty()) {
+            if (inside(page.color_default_button)) return hit(DashboardControl::TargetColorDefault);
+            for (std::size_t i = 0; i < page.color_swatches.size(); ++i) {
+                if (inside(page.color_swatches[i])) return hit(DashboardControl::TargetColor, i);
+            }
+            if (inside(page.delete_button)) return hit(DashboardControl::TargetsDelete);
+        }
         if (inside(page.save_button)) return hit(DashboardControl::TargetsSave);
     } else if (history_quality.view == DashboardViewMode::Dns) {
         const DnsPageLayout page = compute_dns_layout(width_dip, height_dip);
@@ -3842,25 +4021,33 @@ std::vector<DashboardHit> DashboardView::focusable_controls(
     float width_dip, float height_dip, const DashboardModel& model, const DashboardUiState& ui,
     const HistoryQualityUiState& history_quality, const TargetsUiState& targets,
     const SettingsUiState& settings) const {
-    (void)width_dip;
-    (void)height_dip;
     std::vector<DashboardHit> controls;
     auto add = [&](DashboardControl control, std::size_t index = 0) {
         controls.push_back(DashboardHit{control, index});
     };
-    if (can_start(model, ui)) add(DashboardControl::Start);
-    if (can_stop(model, ui)) add(DashboardControl::Stop);
+    const MonitoringToggleState toggle = monitoring_toggle_state(
+        ui.host_ready, ui.host_running, ui.command_pending, ui.closing, ui.host_error);
+    if (toggle.enabled) add(DashboardControl::ToggleMonitoring);
     add(DashboardControl::ViewLive);
     add(DashboardControl::ViewHistory);
     add(DashboardControl::ViewQuality);
     add(DashboardControl::ViewTargets);
     add(DashboardControl::ViewDns);
     add(DashboardControl::ViewSettings);
-    if (history_quality.view == DashboardViewMode::Live && !ui.closing && !ui.connection.loading) {
-        const Layout layout = compute_layout(width_dip, height_dip, model);
-        add(DashboardControl::ConnectionRefresh);
-    }
-    if (history_quality.view == DashboardViewMode::History) {
+    if (history_quality.view == DashboardViewMode::Live) {
+        const Layout layout = compute_layout(width_dip, height_dip, model, ui);
+        if (!ui.closing && !ui.connection.loading) add(DashboardControl::ConnectionRefresh);
+        for (const auto& row : layout.live_rows) {
+            add(DashboardControl::LiveRowToggle, row.target_index);
+        }
+        if (layout.chart_legend_page > 0) add(DashboardControl::ChartLegendPrev);
+        if (layout.chart_legend_page + 1 < layout.chart_legend_page_count) {
+            add(DashboardControl::ChartLegendNext);
+        }
+        for (std::size_t visible = 0; visible < layout.chart_legend_count; ++visible) {
+            add(DashboardControl::ChartLegend, layout.chart_legend_first + visible);
+        }
+    } else if (history_quality.view == DashboardViewMode::History) {
         add(DashboardControl::HistoryRange24h);
         add(DashboardControl::HistoryRange7d);
         add(DashboardControl::HistoryRange30d);
@@ -3893,7 +4080,13 @@ std::vector<DashboardHit> DashboardView::focusable_controls(
             add(DashboardControl::TargetFieldName);
             add(DashboardControl::TargetFieldAddress);
             add(DashboardControl::TargetEnabled);
-            if (!targets.edit_id.empty()) add(DashboardControl::TargetsDelete);
+            if (!targets.edit_id.empty()) {
+                for (std::size_t i = 0; i < live_chart_preset_colors.size(); ++i) {
+                    add(DashboardControl::TargetColor, i);
+                }
+                add(DashboardControl::TargetColorDefault);
+                add(DashboardControl::TargetsDelete);
+            }
             add(DashboardControl::TargetsSave);
         }
     } else if (history_quality.view == DashboardViewMode::Dns) {
@@ -3913,5 +4106,12 @@ std::vector<DashboardHit> DashboardView::focusable_controls(
         }
     }
     return controls;
+}
+
+std::size_t DashboardView::normalize_chart_legend_page(
+    float width_dip, float height_dip, const DashboardModel& model,
+    const DashboardUiState& ui) const noexcept {
+    const Layout layout = compute_layout(width_dip, height_dip, model, ui);
+    return layout.chart_legend_page;
 }
 }  // namespace mnm::ui::win32
