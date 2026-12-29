@@ -15,6 +15,8 @@
 #include <vector>
 
 namespace mnm {
+class LiveTargetCatalog;
+
 // Timing seam for MonitorController. The default implementation uses
 // steady_clock and a condition-variable wait that can be woken by stop().
 class MonitorClock {
@@ -57,6 +59,10 @@ class MonitorController {
 public:
     explicit MonitorController(const TargetManager& targets, const ProbeSource& source,
                                MonitorOptions options = {});
+    // Live-catalog mode: each cycle snapshots the catalog and drops outcomes
+    // whose target revision is no longer current.
+    explicit MonitorController(const LiveTargetCatalog& targets, const ProbeSource& source,
+                               MonitorOptions options = {});
     ~MonitorController();
 
     MonitorController(const MonitorController&) = delete;
@@ -77,7 +83,8 @@ public:
 private:
     void run(std::stop_token stop);
 
-    const TargetManager& targets_;
+    const TargetManager* targets_ = nullptr;
+    const LiveTargetCatalog* live_targets_ = nullptr;
     const ProbeSource& source_;
     MonitorOptions options_;
     mutable std::mutex mutex_;

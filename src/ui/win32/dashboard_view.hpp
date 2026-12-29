@@ -5,11 +5,13 @@
 #include "mnm/app/dashboard_model.hpp"
 #include "mnm/app/gui_settings.hpp"
 #include "mnm/app/history_quality_controller.hpp"
+#include "mnm/app/live_presentation.hpp"
 
 #include <dwrite.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -36,6 +38,12 @@ struct DashboardUiState {
     float view_slide = 0.0f;
     float state_pulse = 0.0f;
     float hover_blend = 1.0f;
+    // Per-target expanded detail rows on the Live view.
+    LiveRowExpansionModel live_rows;
+    // Current page of the wrapped, paged Live chart legend.
+    std::size_t chart_legend_page = 0;
+    // Persisted per-target chart colors mirrored from applied settings.
+    std::map<std::string, std::uint32_t, std::less<>> target_colors;
 };
 
 enum class DashboardViewMode { Live, History, Quality, Targets, Settings };
@@ -86,8 +94,7 @@ struct SettingsUiState {
 
 enum class DashboardControl {
     None,
-    Start,
-    Stop,
+    ToggleMonitoring,
     ViewLive,
     ViewHistory,
     ViewQuality,
@@ -102,6 +109,10 @@ enum class DashboardControl {
     QualityRange24h,
     QualityRange7d,
     QualityRange30d,
+    LiveRowToggle,
+    ChartLegend,
+    ChartLegendPrev,
+    ChartLegendNext,
     TargetRow,
     TargetsPrev,
     TargetsNext,
@@ -111,6 +122,8 @@ enum class DashboardControl {
     TargetFieldName,
     TargetFieldAddress,
     TargetEnabled,
+    TargetColorDefault,
+    TargetColor,
     SettingsFieldInterval,
     SettingsFieldTimeout,
     SettingsSound,
@@ -162,6 +175,12 @@ public:
         float width_dip, float height_dip, const DashboardModel& model,
         const DashboardUiState& ui, const HistoryQualityUiState& history_quality,
         const TargetsUiState& targets, const SettingsUiState& settings) const;
+
+    // Returns the requested Live chart legend page clamped to the pages that
+    // currently exist at this client size.
+    [[nodiscard]] std::size_t normalize_chart_legend_page(
+        float width_dip, float height_dip, const DashboardModel& model,
+        const DashboardUiState& ui) const noexcept;
 
 private:
     IDWriteTextFormat* brand_format_ = nullptr;

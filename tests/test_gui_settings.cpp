@@ -81,13 +81,14 @@ void expect_throws(Function&& function, const char* why) {
 bool same_settings(const GuiSettings& left, const GuiSettings& right) {
     return left.interval == right.interval && left.timeout == right.timeout &&
            left.sound_enabled == right.sound_enabled && left.visual_enabled == right.visual_enabled &&
-           left.theme == right.theme;
+           left.theme == right.theme && left.target_colors == right.target_colors;
 }
 
 void test_defaults_and_validation() {
     const GuiSettings defaults = default_gui_settings();
     check(defaults.interval == 1000ms && defaults.timeout == 1000ms && defaults.sound_enabled &&
-              defaults.visual_enabled && defaults.theme == GuiTheme::Dark,
+              defaults.visual_enabled && defaults.theme == GuiTheme::Dark &&
+              defaults.target_colors.empty(),
           "unexpected GUI settings defaults");
     check(gui_theme_name(GuiTheme::Dark) == "dark" && gui_theme_name(GuiTheme::Light) == "light",
           "unexpected theme names");
@@ -134,6 +135,23 @@ void test_defaults_and_validation() {
         check(!validate_gui_settings(settings, error) && !error.empty(),
               "invalid probe timeout accepted");
     }
+    for (const auto color : {0x000000u, 0x12AB34u, 0xFFFFFFu}) {
+        GuiSettings settings = defaults;
+        settings.target_colors.emplace("target-1", color);
+        check(validate_gui_settings(settings, error), "valid target color rejected");
+    }
+    {
+        GuiSettings settings = defaults;
+        settings.target_colors.emplace("", 0x123456u);
+        error.clear();
+        check(!validate_gui_settings(settings, error) && !error.empty(), "empty target color id accepted");
+    }
+    for (const auto color : {0x1000000u, 0xFFFFFFFFu}) {
+        GuiSettings settings = defaults;
+        settings.target_colors.emplace("target-1", color);
+        error.clear();
+        check(!validate_gui_settings(settings, error) && !error.empty(), "out-of-range target color accepted");
+    }
 }
 
 void test_missing_load_and_roundtrip() {
@@ -153,32 +171,53 @@ void test_missing_load_and_roundtrip() {
     custom.sound_enabled = false;
     custom.visual_enabled = true;
     custom.theme = GuiTheme::Light;
+    custom.target_colors.emplace("a", 0x12AB34u);
+    custom.target_colors.emplace("a:b", 0x0A0B0Cu);
+    custom.target_colors.emplace("wan-1", 0x00FF00u);
     std::string error = "stale";
     check(save_gui_settings(file, custom, error) && error.empty(), "valid settings save failed");
     check(fs::exists(file), "saved settings file missing");
     check(!fs::exists(fs::path(file.string() + ".tmp")), "temporary settings file was left behind");
     const std::string serialized = read_bytes(file);
-    check(serialized == "version=2\ninterval_ms=1500\ntimeout_ms=750\nsound_enabled=0\n"
-                        "visual_enabled=1\ntheme=light\n",
-          "serialized version-2 settings mismatch");
+    check(serialized == "version=3\ninterval_ms=1500\ntimeout_ms=750\nsound_enabled=0\n"
+                        "visual_enabled=1\ntheme=light\n"
+                        "color=61:12AB34\ncolor=613A62:0A0B0C\ncolor=77616E2D31:00FF00\n",
+          "serialized version-3 settings mismatch");
 
     const GuiSettingsLoadResult loaded = load_gui_settings(file);
-    check(loaded.exists && loaded.valid && loaded.error.empty() && loaded.source_version == 2 &&
+    check(loaded.exists && loaded.valid && loaded.error.empty() && loaded.source_version == 3 &&
               !loaded.legacy_version,
           "saved settings did not load cleanly");
     check(same_settings(loaded.settings, custom), "saved settings roundtrip mismatch");
 
     const fs::path manual = scratch.dir / "manual.cfg";
-    write_bytes(manual, "\r\n# hand-written\r\n version = 2 \r\ninterval_ms = 250\r\n"
+    write_bytes(manual, "\r\n# hand-written\r\n version = 3 \r\ninterval_ms = 250\r\n"
                         "timeout_ms=120\r\nsound_enabled = 0\r\nvisual_enabled = 1\r\n"
-                        "theme = light\r\n");
+                        "theme = light\r\ncolor = 61:12ab34\r\ncolor=613a62:0a0b0c\r\n"
+                        "color=77616e2d31:00ff00\r\n");
     const GuiSettingsLoadResult parsed = load_gui_settings(manual);
-    check(parsed.exists && parsed.valid && parsed.error.empty() && parsed.source_version == 2,
+    check(parsed.exists && parsed.valid && parsed.error.empty() && parsed.source_version == 3,
           "CRLF settings were rejected");
     check(parsed.settings.interval == 250ms && parsed.settings.timeout == 120ms &&
               !parsed.settings.sound_enabled && parsed.settings.visual_enabled &&
-              parsed.settings.theme == GuiTheme::Light,
+              parsed.settings.theme == GuiTheme::Light &&
+              parsed.settings.target_colors == custom.target_colors,
           "CRLF settings parsed incorrectly");
+
+    // Version 2 files remain loadable and gain no target colors.
+    const fs::path v2 = scratch.dir / "v2.cfg";
+    write_bytes(v2, "version=2\ninterval_ms=1500\ntimeout_ms=750\nsound_enabled=0\n"
+                    "visual_enabled=1\ntheme=light\n");
+    const GuiSettingsLoadResult v2_loaded = load_gui_settings(v2);
+    check(v2_loaded.exists && v2_loaded.valid && v2_loaded.error.empty() &&
+              v2_loaded.source_version == 2 && v2_loaded.settings.target_colors.empty(),
+          "version-2 settings did not load cleanly");
+    GuiSettings expected_v2 = custom;
+    expected_v2.target_colors.clear();
+    check(same_settings(v2_loaded.settings, expected_v2), "version-2 settings values mismatch");
+    check(read_bytes(v2) == "version=2\ninterval_ms=1500\ntimeout_ms=750\nsound_enabled=0\n"
+                            "visual_enabled=1\ntheme=light\n",
+          "loading a version-2 file modified it");
 }
 
 void test_legacy_v1_migration_load_only() {
@@ -198,16 +237,18 @@ void test_legacy_v1_migration_load_only() {
     check(read_bytes(file) == legacy_text, "loading a version-1 file modified it");
     check(!fs::exists(fs::path(file.string() + ".tmp")), "loading left a temporary file");
 
-    // An explicit save migrates the file to version 2 with the requested theme.
+    // An explicit save migrates the file to version 3 with the requested theme
+    // and colors.
     GuiSettings migrated = legacy.settings;
     migrated.theme = GuiTheme::Light;
+    migrated.target_colors.emplace("legacy-1", 0xABCDEFu);
     std::string error;
     check(save_gui_settings(file, migrated, error) && error.empty(), "migrating save failed");
-    check(read_bytes(file) == "version=2\ninterval_ms=1750\ntimeout_ms=650\nsound_enabled=0\n"
-                              "visual_enabled=1\ntheme=light\n",
+    check(read_bytes(file) == "version=3\ninterval_ms=1750\ntimeout_ms=650\nsound_enabled=0\n"
+                              "visual_enabled=1\ntheme=light\ncolor=6C65676163792D31:ABCDEF\n",
           "migrated file text mismatch");
     const GuiSettingsLoadResult reloaded = load_gui_settings(file);
-    check(reloaded.valid && reloaded.source_version == 2 && !reloaded.legacy_version &&
+    check(reloaded.valid && reloaded.source_version == 3 && !reloaded.legacy_version &&
               same_settings(reloaded.settings, migrated),
           "migrated settings did not reload");
 }
@@ -245,7 +286,9 @@ void test_standalone_data_directory_resolution() {
 
 void test_invalid_files_are_rejected_without_modification() {
     Scratch scratch;
-    const std::string valid =
+    const std::string valid_v3 =
+        "version=3\ninterval_ms=1000\ntimeout_ms=1000\nsound_enabled=1\nvisual_enabled=1\ntheme=dark\n";
+    const std::string valid_v2 =
         "version=2\ninterval_ms=1000\ntimeout_ms=1000\nsound_enabled=1\nvisual_enabled=1\ntheme=dark\n";
     const std::string valid_v1 =
         "version=1\ninterval_ms=1000\ntimeout_ms=1000\nsound_enabled=1\nvisual_enabled=1\n";
@@ -256,18 +299,21 @@ void test_invalid_files_are_rejected_without_modification() {
     std::vector<BadFile> cases{
         {"empty", ""},
         {"garbage", "not-a-key-value-file\n"},
-        {"unknown-key", valid + "unexpected=1\n"},
-        {"duplicate-key", valid + "interval_ms=1200\n"},
-        {"duplicate-theme", valid + "theme=light\n"},
-        {"missing-key", "version=2\ninterval_ms=1000\ntimeout_ms=1000\nsound_enabled=1\nvisual_enabled=1\n"},
-        {"missing-theme", "version=2\ninterval_ms=1000\ntimeout_ms=1000\nsound_enabled=1\nvisual_enabled=1\n"},
-        {"missing-version", "interval_ms=1000\ntimeout_ms=1000\nsound_enabled=1\nvisual_enabled=1\ntheme=dark\n"},
+        {"unknown-key", valid_v3 + "unexpected=1\n"},
+        {"duplicate-key", valid_v3 + "interval_ms=1200\n"},
+        {"duplicate-theme", valid_v3 + "theme=light\n"},
+        {"missing-key", "version=3\ninterval_ms=1000\ntimeout_ms=1000\nsound_enabled=1\nvisual_enabled=1\n"},
+        {"missing-theme", "version=3\ninterval_ms=1000\ntimeout_ms=1000\nsound_enabled=1\nvisual_enabled=1\n"},
+        {"missing-version",
+         "interval_ms=1000\ntimeout_ms=1000\nsound_enabled=1\nvisual_enabled=1\ntheme=dark\n"},
         {"unsupported-version",
-         "version=3\ninterval_ms=1000\ntimeout_ms=1000\nsound_enabled=1\nvisual_enabled=1\ntheme=dark\n"},
+         "version=4\ninterval_ms=1000\ntimeout_ms=1000\nsound_enabled=1\nvisual_enabled=1\ntheme=dark\n"},
         {"v1-with-theme",
          "version=1\ninterval_ms=1000\ntimeout_ms=1000\nsound_enabled=1\nvisual_enabled=1\ntheme=dark\n"},
+        {"v1-with-color", valid_v1 + "color=61:112233\n"},
+        {"v2-with-color", valid_v2 + "color=61:112233\n"},
         {"bad-theme",
-         "version=2\ninterval_ms=1000\ntimeout_ms=1000\nsound_enabled=1\nvisual_enabled=1\ntheme=blue\n"},
+         "version=3\ninterval_ms=1000\ntimeout_ms=1000\nsound_enabled=1\nvisual_enabled=1\ntheme=blue\n"},
         {"bad-bool", "version=1\ninterval_ms=1000\ntimeout_ms=1000\nsound_enabled=true\nvisual_enabled=1\n"},
         {"non-numeric", "version=1\ninterval_ms=fast\ntimeout_ms=1000\nsound_enabled=1\nvisual_enabled=1\n"},
         {"interval-low", "version=1\ninterval_ms=99\ntimeout_ms=1000\nsound_enabled=1\nvisual_enabled=1\n"},
@@ -276,7 +322,30 @@ void test_invalid_files_are_rejected_without_modification() {
         {"timeout-high", "version=1\ninterval_ms=1000\ntimeout_ms=30001\nsound_enabled=1\nvisual_enabled=1\n"},
         {"missing-value", "version=1\ninterval_ms=1000\ntimeout_ms=1000\nsound_enabled=\nvisual_enabled=1\n"},
         {"oversized", std::string(9000, '#')},
+        {"color-short", valid_v3 + "color=61:12345\n"},
+        {"color-long", valid_v3 + "color=61:1234567\n"},
+        {"color-non-hex", valid_v3 + "color=61:GGGGGG\n"},
+        {"color-empty", valid_v3 + "color=61:\n"},
+        {"color-empty-id", valid_v3 + "color=:112233\n"},
+        {"color-odd-id", valid_v3 + "color=6:112233\n"},
+        {"color-missing-separator", valid_v3 + "color=61112233\n"},
+        {"color-extra-separator", valid_v3 + "color=61:112233:00\n"},
+        {"color-duplicate", valid_v3 + "color=61:112233\ncolor=61:445566\n"},
+        {"color-control-byte-id", valid_v3 + "color=00:112233\n"},
+        {"color-del-byte-id", valid_v3 + "color=7F:112233\n"},
     };
+    check(load_gui_settings([&] {
+              const fs::path f = scratch.dir / "valid-v3.cfg";
+              write_bytes(f, valid_v3);
+              return f;
+          }()).valid,
+          "control version-3 file rejected");
+    check(load_gui_settings([&] {
+              const fs::path f = scratch.dir / "valid-v2.cfg";
+              write_bytes(f, valid_v2);
+              return f;
+          }()).valid,
+          "control version-2 file rejected");
     check(load_gui_settings([&] {
               const fs::path f = scratch.dir / "valid-v1.cfg";
               write_bytes(f, valid_v1);
@@ -307,6 +376,19 @@ void test_invalid_files_are_rejected_without_modification() {
     check(read_bytes(sentinel) == "user-owned-invalid-content",
           "failed save overwrote an existing settings file");
     check(!fs::exists(fs::path(sentinel.string() + ".tmp")), "failed save left a temporary file");
+
+    GuiSettings bad_color;
+    bad_color.target_colors.emplace("target-1", 0x1000000u);
+    error.clear();
+    check(!save_gui_settings(sentinel, bad_color, error) && !error.empty(),
+          "saving out-of-range target color should fail validation");
+    GuiSettings bad_color_id;
+    bad_color_id.target_colors.emplace("", 0x123456u);
+    error.clear();
+    check(!save_gui_settings(sentinel, bad_color_id, error) && !error.empty(),
+          "saving empty target color id should fail validation");
+    check(read_bytes(sentinel) == "user-owned-invalid-content",
+          "failed color save overwrote an existing settings file");
 
     const fs::path never_created = scratch.dir / "never-created" / "gui-settings.cfg";
     error.clear();

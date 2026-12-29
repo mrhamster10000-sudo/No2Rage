@@ -355,6 +355,30 @@ void test_target_id_keying() {
     check(stats.snapshot("192.0.2.1").attempted == 0, "result address must not be used as target id");
 }
 
+void test_forget_removes_only_named_target() {
+    MonitoringStatistics stats;
+    stats.record("alpha", success("alpha", 5ms));
+    stats.record("alpha", success("alpha", 7ms));
+    stats.record("beta", success("beta", 3ms));
+    check(stats.snapshots().size() == 2, "two targets expected before forget");
+    stats.forget("alpha");
+    const auto alpha = stats.snapshot("alpha");
+    check(alpha.attempted == 0 && alpha.successful == 0 && !alpha.min_latency && !alpha.average_jitter &&
+              alpha.packet_loss_percent == 0.0 && alpha.consecutive_failures == 0 &&
+              alpha.current_timeout_streak == 0,
+          "forgotten target must return zeroed statistics");
+    const auto beta = stats.snapshot("beta");
+    check(beta.attempted == 1 && beta.successful == 1 && beta.min_latency == 3ms,
+          "forget must not affect other targets");
+    check(stats.snapshots().size() == 1 && stats.snapshots()[0].target_id == "beta",
+          "forget must drop only the named snapshot");
+    stats.record("alpha", success("alpha", 9ms));
+    check(stats.snapshot("alpha").attempted == 1 && stats.snapshot("alpha").min_latency == 9ms,
+          "re-recorded target must start fresh after forget");
+    stats.forget("missing");
+    check(stats.snapshots().size() == 2, "forgetting a missing target changed statistics");
+}
+
 void test_thread_safe_recording() {
     MonitoringStatistics stats;
     std::vector<std::jthread> workers;
@@ -441,6 +465,7 @@ int main() {
         test_intermittent_loss_detection_and_reset();
         test_controller_jitter_and_restart();
         test_target_id_keying();
+        test_forget_removes_only_named_target();
         test_thread_safe_recording();
         test_controller_tracks_and_resets();
     } catch (const std::exception& e) {

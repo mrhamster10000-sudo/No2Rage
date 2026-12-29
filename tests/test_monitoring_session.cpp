@@ -96,6 +96,51 @@ private:
     Handler handler_;
 };
 
+// Blocks the first probe to one address so tests can mutate the live target
+// catalog while that probe is genuinely in flight.
+class GatedProbeSource final : public ProbeSource {
+public:
+    explicit GatedProbeSource(std::string blocked_address) : blocked_(std::move(blocked_address)) {}
+
+    ProbeResult probe(const ProbeRequest& request, std::stop_token) const override {
+        std::unique_lock lock(mutex_);
+        requests_.push_back(request);
+        if (request.target != blocked_) return ProbeResult{request.target, ProbeStatus::Success, 7ms};
+        entered_ = true;
+        cv_.notify_all();
+        cv_.wait(lock, [&] { return released_; });
+        return ProbeResult{request.target, ProbeStatus::Timeout};
+    }
+
+    bool wait_entered() const {
+        std::unique_lock lock(mutex_);
+        return cv_.wait_for(lock, wait_limit, [&] { return entered_; });
+    }
+
+    void release() {
+        std::lock_guard lock(mutex_);
+        released_ = true;
+        cv_.notify_all();
+    }
+
+    std::size_t request_count(std::string_view address) const {
+        std::lock_guard lock(mutex_);
+        std::size_t count = 0;
+        for (const auto& request : requests_) {
+            if (request.target == address) ++count;
+        }
+        return count;
+    }
+
+private:
+    std::string blocked_;
+    mutable std::mutex mutex_;
+    mutable std::condition_variable cv_;
+    mutable bool entered_ = false;
+    mutable bool released_ = false;
+    mutable std::vector<ProbeRequest> requests_;
+};
+
 struct RawDb {
     sqlite3* db = nullptr;
     RawDb(const fs::path& file, int flags) {
@@ -438,13 +483,15 @@ void test_lifecycle_snapshots_alerts_and_diagnostics() {
     check(reader.load_samples().size() == 6, "history sample count mismatch");
 }
 
-void test_target_commands_serialize_with_monitor_and_continue_cycle_ids() {
+void test_target_commands_apply_live_without_restart() {
     Scratch scratch;
     const auto db = scratch.dir / "targets.db";
     ManualClock clock{base};
-    std::atomic<int> b_probes{0};
+    std::atomic<int> probes_at_2{0};
+    std::atomic<int> probes_at_22{0};
     FakeProbeSource source([&](const ProbeRequest& request, std::stop_token) {
-        if (request.target == "192.0.2.2") ++b_probes;
+        if (request.target == "192.0.2.2") ++probes_at_2;
+        if (request.target == "192.0.2.22") ++probes_at_22;
         return ProbeResult{request.target, ProbeStatus::Success, 5ms};
     });
     MonitoringSessionConfig config;
@@ -469,86 +516,129 @@ void test_target_commands_serialize_with_monitor_and_continue_cycle_ids() {
     check(clock.wait_for_deadline_count(1), "cycle 1 did not finish");
     check(collected.wait_for([](const MonitoringSnapshot& s) { return s.cycles_completed == 1; }),
           "cycle 1 snapshot missing");
-    clock.release_wait(0);
-    check(clock.wait_for_deadline_count(2), "cycle 2 did not finish");
-    check(collected.wait_for([](const MonitoringSnapshot& s) { return s.cycles_completed == 2; }),
-          "cycle 2 snapshot missing");
-    check(find_target(collected.latest, "a")->statistics.attempted == 2, "target a should have 2 attempts");
 
     // Validation failures must not stop or restart the running monitor.
     expect_throws<std::invalid_argument>(
         [&] { session.add_target(Target{"bad", "Bad", "999.1.1.1"}); }, "invalid target must be rejected");
     expect_throws<std::out_of_range>(
         [&] { session.edit_target(Target{"unknown", "Unknown", "192.0.2.99"}); }, "unknown edit must throw");
-    check(session.running() && clock.deadline_count() == 2, "invalid target command interrupted monitoring");
+    check(session.running() && clock.deadline_count() == 1, "invalid target command interrupted monitoring");
 
+    // Adding a target while running does not restart the worker or reset
+    // cycle counters/statistics; the new target is picked up next cycle.
     session.add_target(b);
-    check(session.running(), "session must restart after adding a target");
-    check(clock.wait_for_deadline_count(3), "restarted monitor did not schedule its interval");
+    check(session.running() && clock.deadline_count() == 1, "target add restarted the monitor");
     check(collected.wait_for([&](const MonitoringSnapshot& s) {
               const auto* ta = find_target(s, "a");
               const auto* tb = find_target(s, "b");
               return s.state == MonitoringRunState::Running && s.cycles_completed == 1 && ta && tb &&
-                     ta->statistics.attempted == 1 && tb->statistics.attempted == 1;
+                     ta->statistics.attempted == 1 && tb->statistics.attempted == 0;
           }),
-          "target add was not applied as a fresh run");
-    check(collected.latest.last_cycle_id && *collected.latest.last_cycle_id == 3,
-          "cycle IDs must continue within one database session after restart");
-    check(collected.latest.targets.size() == 2, "target add missing from snapshot");
+          "target add was not applied live");
     {
         RawDb verify(db, SQLITE_OPEN_READONLY);
         check(verify.scalar("SELECT count(*) FROM targets") == 2, "target add was not persisted");
     }
 
+    clock.release_wait(0);
+    check(clock.wait_for_deadline_count(2), "cycle 2 did not finish");
+    check(collected.wait_for([&](const MonitoringSnapshot& s) {
+              const auto* ta = find_target(s, "a");
+              const auto* tb = find_target(s, "b");
+              return s.cycles_completed == 2 && s.last_cycle_id && *s.last_cycle_id == 2 && ta && tb &&
+                     ta->statistics.attempted == 2 && tb->statistics.attempted == 1;
+          }),
+          "added target was not probed in the same running session");
+    check(probes_at_2.load() == 1, "new target probed wrong number of times");
+
+    // Disabling stops new probes immediately, keeps historical runtime stats,
+    // and does not restart or drop the cycle counter.
+    check(session.set_enabled("b", false), "disable target failed");
+    check(clock.deadline_count() == 2 && session.running(), "disable restarted the monitor");
+    check(collected.wait_for([&](const MonitoringSnapshot& s) {
+              const auto* tb = find_target(s, "b");
+              return s.cycles_completed == 2 && tb && !tb->target.enabled && tb->statistics.attempted == 1;
+          }),
+          "disabled target snapshot mismatch");
+    clock.release_wait(1);
+    check(clock.wait_for_deadline_count(3), "cycle 3 did not finish");
+    check(collected.wait_for([&](const MonitoringSnapshot& s) {
+              const auto* ta = find_target(s, "a");
+              const auto* tb = find_target(s, "b");
+              return s.cycles_completed == 3 && ta && tb && ta->statistics.attempted == 3 &&
+                     tb->statistics.attempted == 1;
+          }),
+          "disabled target was probed after disable");
+    check(probes_at_2.load() == 1, "disabled target received a new probe");
+
+    // Editing resets only the edited target's runtime statistics and persists
+    // the new definition without restarting monitoring.
+    const Target b_edited{"b", "Beta Edited", "192.0.2.22", false, 200ms};
+    session.edit_target(b_edited);
+    check(clock.deadline_count() == 3 && session.running(), "edit restarted the monitor");
+    check(collected.wait_for([&](const MonitoringSnapshot& s) {
+              const auto* ta = find_target(s, "a");
+              const auto* tb = find_target(s, "b");
+              return s.cycles_completed == 3 && ta && tb && ta->statistics.attempted == 3 &&
+                     tb->target.display_name == "Beta Edited" && tb->target.ipv4 == "192.0.2.22" &&
+                     tb->statistics.attempted == 0 && !tb->last_probe;
+          }),
+          "edited target snapshot mismatch");
+    {
+        RawDb verify(db, SQLITE_OPEN_READONLY);
+        check(verify.scalar("SELECT count(*) FROM targets WHERE id='b' AND name='Beta Edited' "
+                            "AND ipv4='192.0.2.22' AND timeout_ms=200") == 1,
+              "target edit was not persisted");
+    }
+
+    // Enabling resumes probing the edited definition on the next cycle.
+    check(session.set_enabled("b", true), "enable target failed");
+    check(clock.deadline_count() == 3 && session.running(), "enable restarted the monitor");
+    clock.release_wait(2);
+    check(clock.wait_for_deadline_count(4), "cycle 4 did not finish");
+    check(collected.wait_for([&](const MonitoringSnapshot& s) {
+              const auto* ta = find_target(s, "a");
+              const auto* tb = find_target(s, "b");
+              return s.cycles_completed == 4 && ta && tb && ta->statistics.attempted == 4 &&
+                     tb->target.enabled && tb->statistics.attempted == 1;
+          }),
+          "re-enabled target was not probed in the same running session");
+    check(probes_at_2.load() == 1 && probes_at_22.load() == 1,
+          "re-enabled target did not probe its edited address");
+
+    // Removing a target while running drops it (and its runtime stats) from the
+    // next snapshot without restarting the worker.
+    check(session.remove_target("b"), "target removal failed");
+    check(clock.deadline_count() == 4 && session.running(), "removal restarted the monitor");
+    check(collected.wait_for([](const MonitoringSnapshot& s) {
+              return s.cycles_completed == 4 && s.targets.size() == 1 && s.targets[0].target.id == "a";
+          }),
+          "removed target still present in snapshot");
+    clock.release_wait(3);
+    check(clock.wait_for_deadline_count(5), "cycle 5 did not finish");
+    check(collected.wait_for([&](const MonitoringSnapshot& s) {
+              const auto* ta = find_target(s, "a");
+              return s.cycles_completed == 5 && s.targets.size() == 1 && ta &&
+                     ta->statistics.attempted == 5;
+          }),
+          "removed target was probed or cycle counter reset");
+    check(probes_at_2.load() == 1 && probes_at_22.load() == 1, "removed target was probed");
+    check(!session.remove_target("missing"), "unknown removal must return false");
+    check(clock.deadline_count() == 5 && session.running(), "unknown removal interrupted monitoring");
+
+    // Interval changes keep their documented restart behavior.
     const std::size_t before_interval = clock.deadline_count();
     session.set_interval(500ms);
     check(session.interval() == 500ms && session.running(), "interval change failed");
     check(clock.wait_for_deadline_count(before_interval + 1), "interval change did not restart monitor");
     check(collected.wait_for([](const MonitoringSnapshot& s) {
-              return s.interval == 500ms && s.cycles_completed == 1 && s.targets.size() == 2;
+              return s.interval == 500ms && s.cycles_completed == 1 && s.targets.size() == 1;
           }),
           "interval snapshot mismatch");
     check(clock.deadlines().back() == base + 500ms, "new interval deadline mismatch");
     expect_throws<std::invalid_argument>([&] { session.set_interval(0ms); },
                                          "zero interval must be rejected");
     check(session.running() && session.interval() == 500ms, "invalid interval interrupted monitoring");
-
-    const std::size_t before_disable = clock.deadline_count();
-    const int b_before_disable = b_probes.load();
-    check(session.set_enabled("b", false), "disable target failed");
-    check(clock.wait_for_deadline_count(before_disable + 1), "disable did not restart monitor");
-    check(collected.wait_for([](const MonitoringSnapshot& s) {
-              const auto* ta = find_target(s, "a");
-              const auto* tb = find_target(s, "b");
-              return s.cycles_completed == 1 && ta && tb && ta->statistics.attempted == 1 &&
-                     tb->target.enabled == false && tb->statistics.attempted == 0;
-          }),
-          "disabled target snapshot mismatch");
-    check(b_probes.load() == b_before_disable, "disabled target was probed");
-
-    const std::size_t before_noop = clock.deadline_count();
-    check(!session.remove_target("missing"), "unknown removal must return false");
-    check(clock.deadline_count() == before_noop, "unknown removal restarted monitoring");
-
-    const std::size_t before_edit = clock.deadline_count();
-    const Target b_edited{"b", "Beta Edited", "192.0.2.22", false, 200ms};
-    session.edit_target(b_edited);
-    check(clock.wait_for_deadline_count(before_edit + 1), "edit did not restart monitor");
-    check(collected.wait_for([](const MonitoringSnapshot& s) {
-              const auto* tb = find_target(s, "b");
-              return s.cycles_completed == 1 && tb && tb->target.display_name == "Beta Edited" &&
-                     tb->target.ipv4 == "192.0.2.22" && tb->statistics.attempted == 0;
-          }),
-          "edited target snapshot mismatch");
-
-    const std::size_t before_remove = clock.deadline_count();
-    check(session.remove_target("b"), "target removal failed");
-    check(clock.wait_for_deadline_count(before_remove + 1), "removal did not restart monitor");
-    check(collected.wait_for([](const MonitoringSnapshot& s) {
-              return s.cycles_completed == 1 && s.targets.size() == 1 && s.targets[0].target.id == "a";
-          }),
-          "removed target still present in snapshot");
-    check(session.targets().size() == 1, "target catalog mismatch after removal");
 
     session.stop();
     check(session.shutdown(), "shutdown failed");
@@ -559,9 +649,138 @@ void test_target_commands_serialize_with_monitor_and_continue_cycle_ids() {
           "target test session not closed cleanly");
     check(verify.scalar("SELECT count(*) FROM targets") == 1, "final target count mismatch");
     check(verify.scalar("SELECT count(*) FROM targets WHERE id='a'") == 1, "final target row mismatch");
-    check(verify.scalar("SELECT count(*) FROM monitor_cycles") == 7, "stored cycle count mismatch");
-    check(verify.scalar("SELECT count(DISTINCT cycle_id) FROM monitor_cycles") == 7,
+    // 5 live cycles plus 1 cycle from the controller restarted by set_interval.
+    check(verify.scalar("SELECT count(*) FROM monitor_cycles") == 6, "stored cycle count mismatch");
+    check(verify.scalar("SELECT count(DISTINCT cycle_id) FROM monitor_cycles") == 6,
           "cycle IDs repeated within the same database session");
+    check(verify.scalar("SELECT count(*) FROM probe_results") == 8,
+          "stored probe results must match accepted live cycle outcomes");
+}
+
+void test_stale_inflight_results_are_discarded() {
+    enum class Mutation { Delete, Edit, Disable, DisableThenEnable };
+    const std::pair<Mutation, const char*> cases[] = {
+        {Mutation::Delete, "delete-in-flight"},
+        {Mutation::Edit, "edit-in-flight"},
+        {Mutation::Disable, "disable-in-flight"},
+        {Mutation::DisableThenEnable, "disable-enable-in-flight"},
+    };
+    for (const auto& [mutation, name] : cases) {
+        Scratch scratch;
+        const auto db = scratch.dir / "stale.db";
+        ManualClock clock{base};
+        GatedProbeSource source("192.0.2.1");
+        RecordingSound sound;
+        MonitoringSessionConfig config;
+        config.database_path = db;
+        config.interval = 250ms;
+        config.probe_source = &source;
+        config.clock = &clock;
+        config.alert_sound = &sound;
+        config.alerts.sound_enabled = true;
+        config.alerts.visual_enabled = false;
+        config.alerts.cooldown = 0ms;
+        config.alerts.rules.consecutive_timeouts = 1;
+        config.alerts.rules.packet_loss_percent = 0.0;
+        config.alerts.rules.average_jitter = ProbeLatency{0};
+        config.alerts.rules.connection_recovery = false;
+
+        MonitoringSession session(config);
+        for (const auto& target : session.targets())
+            check(session.remove_target(target.id), "cannot remove default target");
+        session.add_target(Target{"a", "Alpha", "192.0.2.1", true, 300ms});
+        session.add_target(Target{"b", "Beta", "192.0.2.2", true, 300ms});
+        Collector collected(session.mailbox());
+        check(session.start(), "stale test start failed");
+        check(source.wait_entered(), "blocked probe did not start");
+        check(session.running() && clock.deadline_count() == 0,
+              "cycle must still be in flight while the probe is blocked");
+
+        switch (mutation) {
+        case Mutation::Delete:
+            check(session.remove_target("a"), "in-flight removal failed");
+            check(!find_target(*session.latest_snapshot(), "a"), "removed target still visible immediately");
+            break;
+        case Mutation::Edit:
+            session.edit_target(Target{"a", "Alpha Edited", "192.0.2.11", false, 200ms});
+            break;
+        case Mutation::Disable:
+            check(session.set_enabled("a", false), "in-flight disable failed");
+            break;
+        case Mutation::DisableThenEnable:
+            check(session.set_enabled("a", false), "in-flight disable failed");
+            check(session.set_enabled("a", true), "in-flight re-enable failed");
+            break;
+        }
+        check(session.running() && clock.deadline_count() == 0, "target mutation restarted the worker");
+
+        source.release();
+        check(clock.wait_for_deadline_count(1), "cycle with stale outcome did not finish");
+        check(collected.wait_for([&](const MonitoringSnapshot& s) {
+                  const auto* ta = find_target(s, "a");
+                  const auto* tb = find_target(s, "b");
+                  if (s.cycles_completed != 1 || s.last_cycle_id != std::optional<CycleId>{1} || !tb)
+                      return false;
+                  if (mutation == Mutation::Delete) return ta == nullptr && tb->statistics.attempted == 1;
+                  if (!ta || ta->statistics.attempted != 0 || ta->status != ConnectionStatus::Pending ||
+                      ta->last_probe.has_value()) {
+                      return false;
+                  }
+                  if (mutation == Mutation::Edit) {
+                      return ta->target.display_name == "Alpha Edited" &&
+                             ta->target.ipv4 == "192.0.2.11" && !ta->target.enabled &&
+                             tb->statistics.attempted == 1;
+                  }
+                  if (mutation == Mutation::Disable) {
+                      return !ta->target.enabled && tb->statistics.attempted == 1;
+                  }
+                  return ta->target.enabled && tb->statistics.attempted == 1;
+              }),
+              "stale in-flight outcome leaked into the snapshot");
+        check(collected.latest.total_alerts == 0 && collected.latest.recent_alerts.empty() &&
+                  collected.alerts.empty() && sound.calls == 0,
+              "stale timeout produced an alert");
+        check(collected.latest.diagnostics.empty() && collected.latest.diagnostic_failures == 0,
+              "stale timeout produced a diagnostic finding");
+        check(collected.latest.total_alerts == 0 && collected.latest.last_error.empty(),
+              "stale cycle left alert/error state");
+        {
+            const auto* tb = find_target(collected.latest, "b");
+            check(tb && tb->statistics.successful == 1 && tb->statistics.attempted == 1 &&
+                      tb->status == ConnectionStatus::Online && tb->last_probe &&
+                      tb->last_probe->status == ProbeStatus::Success,
+                  "current target in the same cycle was not recorded");
+        }
+        {
+            RawDb verify(db, SQLITE_OPEN_READONLY);
+            check(verify.scalar("SELECT count(*) FROM monitor_cycles") == 1,
+                  "stale test stored wrong number of cycles");
+            check(verify.scalar("SELECT count(*) FROM probe_results") == 1,
+                  "stale outcome was persisted");
+            check(verify.scalar("SELECT count(*) FROM probe_results WHERE target_id='a'") == 0,
+                  "stale outcome stored for mutated target");
+            check(verify.scalar("SELECT count(*) FROM probe_results WHERE target_id='b' AND status='Success'") == 1,
+                  "current outcome was not persisted");
+            check(verify.scalar("SELECT count(*) FROM targets WHERE id='a'") ==
+                          (mutation == Mutation::Delete ? 0 : 1),
+                  "mutation persistence mismatch");
+        }
+
+        // The live worker must remain healthy for the next cycle.
+        clock.release_wait(0);
+        check(clock.wait_for_deadline_count(2), "post-stale cycle did not finish");
+        check(collected.wait_for([&](const MonitoringSnapshot& s) {
+                  const auto* tb = find_target(s, "b");
+                  return s.cycles_completed == 2 && s.last_cycle_id &&
+                         *s.last_cycle_id == 2 && tb && tb->statistics.attempted == 2;
+              }),
+              "worker did not continue after discarding stale outcomes");
+        check(source.request_count("192.0.2.1") ==
+                  (mutation == Mutation::DisableThenEnable ? 2u : 1u),
+              "mutated/deleted target must only be probed again when re-enabled");
+        session.stop();
+        check(session.shutdown(), "stale test shutdown failed");
+    }
 }
 
 void test_storage_and_diagnostic_failures_are_isolated() {
@@ -823,7 +1042,8 @@ int main() {
     try {
         test_mailbox_coalesces_snapshots_and_keeps_alerts();
         test_lifecycle_snapshots_alerts_and_diagnostics();
-        test_target_commands_serialize_with_monitor_and_continue_cycle_ids();
+        test_target_commands_apply_live_without_restart();
+        test_stale_inflight_results_are_discarded();
         test_storage_and_diagnostic_failures_are_isolated();
         test_worker_callback_stop_and_illegal_commands_do_not_deadlock();
         test_concurrent_commands_and_readers();

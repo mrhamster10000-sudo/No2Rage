@@ -1,5 +1,6 @@
 #include "mnm/app/monitoring_session.hpp"
 
+#include "mnm/app/live_target_catalog.hpp"
 #include "mnm/infrastructure/sqlite_cycle_sink.hpp"
 #ifdef _WIN32
 #include "mnm/infrastructure/windows_icmp_probe.hpp"
@@ -105,8 +106,10 @@ struct MonitoringSession::Impl {
     void ensure_external_command(const char* command) const;
 
     void publish_locked(MonitoringSnapshot snapshot);
-    MonitoringSnapshot make_idle_snapshot_locked() const;
+    MonitoringSnapshot make_idle_snapshot_unlocked() const;
     void publish_idle_locked();
+    // Requires state_mutex.
+    void publish_after_target_change_unlocked(Runtime* active);
 
     std::unique_ptr<Runtime> make_runtime_locked();
     void start_monitor_locked();
@@ -139,9 +142,14 @@ struct MonitoringSession::Impl {
 
     std::unique_ptr<SqliteCycleSink> storage;
     std::int64_t session_id = 0;
-    TargetManager targets;
+    LiveTargetCatalog catalog;
 
     mutable std::mutex lifecycle_mutex;
+    // Serializes accepted-cycle processing and target catalog mutations so a
+    // target edit/removal is linearizable with respect to in-flight results.
+    // Acquired after lifecycle_mutex when both are needed; never held while
+    // joining the worker.
+    mutable std::mutex state_mutex;
     // Protected by lifecycle_mutex (getter is thread-safe).
     std::unique_ptr<Runtime> runtime;
     std::atomic<bool> running{false};
@@ -157,13 +165,13 @@ struct MonitoringSession::Impl {
 // the worker only touches this object through handle_cycle()/snapshot helpers
 // and is joined before destruction.
 struct MonitoringSession::Impl::Runtime final : CycleEventSink {
-    Runtime(Impl& owner_in, const TargetManager& target_manager, const ProbeSource& source,
+    Runtime(Impl& owner_in, const LiveTargetCatalog& live_catalog, const ProbeSource& source,
             std::chrono::milliseconds interval, const MonitorClock* monitor_clock,
             const AlertConfig& alerts, const DiagnosticConfig& diagnostics_config,
             DiagnosticEngine* diagnostics_override, AlertSoundNotifier* sound,
             AlertVisualNotifier* visual)
         : owner(owner_in),
-          targets(target_manager),
+          catalog(live_catalog),
           alert_engine(alerts, sound, visual),
           owned_diagnostics(diagnostics_config),
           diagnostics(diagnostics_override ? diagnostics_override : &owned_diagnostics) {
@@ -172,8 +180,7 @@ struct MonitoringSession::Impl::Runtime final : CycleEventSink {
         options.clock = monitor_clock;
         options.sink = this;
         options.initial_cycle_id = owner.next_cycle_id.load(std::memory_order_acquire);
-        controller = std::make_unique<MonitorController>(targets, source, options);
-        statistics = &controller->statistics();
+        controller = std::make_unique<MonitorController>(catalog, source, options);
     }
 
     bool deliver(const CycleEvent& event) override {
@@ -194,12 +201,12 @@ struct MonitoringSession::Impl::Runtime final : CycleEventSink {
     MonitoringSnapshot snapshot(MonitoringRunState state, std::chrono::milliseconds interval) const;
 
     Impl& owner;
-    const TargetManager& targets;
+    const LiveTargetCatalog& catalog;
     AlertEngine alert_engine;
     DiagnosticEngine owned_diagnostics;
     DiagnosticEngine* diagnostics = nullptr;
     std::unique_ptr<MonitorController> controller;
-    const MonitoringStatistics* statistics = nullptr;
+    MonitoringStatistics statistics;
 
     std::uint64_t cycles_completed = 0;
     std::optional<CycleId> last_cycle_id;
@@ -225,12 +232,12 @@ MonitoringSnapshot MonitoringSession::Impl::Runtime::snapshot(MonitoringRunState
     result.last_cycle_id = last_cycle_id;
     result.last_cycle_at = last_cycle_at;
     result.last_cycle_utc = last_cycle_utc;
-    const auto target_list = targets.list();
+    const auto target_list = catalog.list();
     result.targets.reserve(target_list.size());
     for (const auto& target : target_list) {
         TargetSnapshot entry;
         entry.target = target;
-        entry.statistics = statistics->snapshot(target.id);
+        entry.statistics = statistics.snapshot(target.id);
         entry.status = connection_status(entry.statistics);
         const auto probe = last_probes.find(target.id);
         if (probe != last_probes.end()) entry.last_probe = probe->second;
@@ -276,7 +283,7 @@ MonitoringSession::Impl::Impl(MonitoringSessionConfig config, MonitoringMailbox&
     storage = std::make_unique<SqliteCycleSink>(database_path, storage_busy_timeout);
     session_id = storage->session_id();
     try {
-        targets = storage->load_targets();
+        catalog.replace_all(storage->load_targets());
     } catch (...) {
         storage.reset();
         throw;
@@ -284,7 +291,7 @@ MonitoringSession::Impl::Impl(MonitoringSessionConfig config, MonitoringMailbox&
     MonitoringSnapshot initial;
     initial.session_id = session_id;
     initial.interval = config.interval;
-    const auto target_list = targets.list();
+    const auto target_list = catalog.list();
     initial.targets.reserve(target_list.size());
     for (const auto& target : target_list) {
         TargetSnapshot entry;
@@ -308,12 +315,12 @@ void MonitoringSession::Impl::publish_locked(MonitoringSnapshot snapshot) {
     mailbox.publish_snapshot(std::move(snapshot));
 }
 
-MonitoringSnapshot MonitoringSession::Impl::make_idle_snapshot_locked() const {
+MonitoringSnapshot MonitoringSession::Impl::make_idle_snapshot_unlocked() const {
     MonitoringSnapshot snapshot;
     snapshot.state = MonitoringRunState::Stopped;
     snapshot.session_id = session_id;
     snapshot.interval = std::chrono::milliseconds{interval_ms.load(std::memory_order_acquire)};
-    const auto target_list = targets.list();
+    const auto target_list = catalog.list();
     snapshot.targets.reserve(target_list.size());
     for (const auto& target : target_list) {
         TargetSnapshot entry;
@@ -325,12 +332,24 @@ MonitoringSnapshot MonitoringSession::Impl::make_idle_snapshot_locked() const {
 }
 
 void MonitoringSession::Impl::publish_idle_locked() {
-    publish_locked(make_idle_snapshot_locked());
+    std::lock_guard state_lock(state_mutex);
+    publish_locked(make_idle_snapshot_unlocked());
+}
+
+void MonitoringSession::Impl::publish_after_target_change_unlocked(Runtime* active) {
+    const auto interval = std::chrono::milliseconds{interval_ms.load(std::memory_order_acquire)};
+    if (active && active->controller && active->controller->running()) {
+        publish_locked(active->snapshot(MonitoringRunState::Running, interval));
+    } else if (active) {
+        publish_locked(active->snapshot(MonitoringRunState::Stopped, interval));
+    } else {
+        publish_locked(make_idle_snapshot_unlocked());
+    }
 }
 
 std::unique_ptr<MonitoringSession::Impl::Runtime> MonitoringSession::Impl::make_runtime_locked() {
     const auto interval = std::chrono::milliseconds{interval_ms.load(std::memory_order_acquire)};
-    return std::make_unique<Runtime>(*this, targets, *probe_source, interval, clock, alert_config,
+    return std::make_unique<Runtime>(*this, catalog, *probe_source, interval, clock, alert_config,
                                      diagnostic_config, injected_diagnostics, sound_notifier,
                                      visual_notifier);
 }
@@ -349,7 +368,12 @@ void MonitoringSession::Impl::start_monitor_locked() {
     const auto interval = std::chrono::milliseconds{interval_ms.load(std::memory_order_acquire)};
     // Publish the zero-cycle Running state before the worker can publish its
     // first cycle, otherwise a fast first cycle could be overwritten.
-    publish_locked(created->snapshot(MonitoringRunState::Running, interval));
+    MonitoringSnapshot initial;
+    {
+        std::lock_guard state_lock(state_mutex);
+        initial = created->snapshot(MonitoringRunState::Running, interval);
+    }
+    publish_locked(std::move(initial));
     Runtime* raw = created.get();
     runtime = std::move(created);
     callback_runtime.store(raw, std::memory_order_release);
@@ -380,6 +404,7 @@ void MonitoringSession::Impl::stop_runtime_locked() {
     MonitoringSnapshot stopped;
     bool have_snapshot = false;
     try {
+        std::lock_guard state_lock(state_mutex);
         stopped = raw->snapshot(MonitoringRunState::Stopped,
                                 std::chrono::milliseconds{interval_ms.load(std::memory_order_acquire)});
         have_snapshot = true;
@@ -407,17 +432,7 @@ void MonitoringSession::Impl::shutdown_locked() {
 }
 
 bool MonitoringSession::Impl::handle_cycle(Runtime& rt, const CycleEvent& event) {
-    rt.last_error.clear();
-    ++rt.cycles_completed;
-    rt.last_cycle_id = event.cycle_id;
-    rt.last_cycle_at = event.completed_at;
-    rt.last_cycle_utc = event.completed_utc;
-    for (const auto& outcome : event.outcomes) {
-        if (!outcome.result.counts_as_attempt()) continue;
-        rt.last_probes.insert_or_assign(
-            outcome.target.id,
-            TargetProbeSummary{outcome.result.status, outcome.result.latency, outcome.result.error});
-    }
+    std::lock_guard state_lock(state_mutex);
     const CycleId next_cycle = event.cycle_id == std::numeric_limits<CycleId>::max()
                                    ? event.cycle_id
                                    : event.cycle_id + 1;
@@ -426,9 +441,35 @@ bool MonitoringSession::Impl::handle_cycle(Runtime& rt, const CycleEvent& event)
            !next_cycle_id.compare_exchange_weak(expected, next_cycle, std::memory_order_acq_rel)) {
     }
 
+    // Revalidate against the live catalog under the same lock used to apply
+    // target mutations. Any target deleted, disabled or edited after its probe
+    // started is rejected before statistics, alerts, diagnostics or storage.
+    CycleEvent accepted = event;
+    accepted.outcomes.clear();
+    accepted.outcomes.reserve(event.outcomes.size());
+    for (const auto& outcome : event.outcomes) {
+        if (outcome.target_revision == 0) continue;
+        if (!catalog.is_current(outcome.target.id, outcome.target_revision)) continue;
+        accepted.outcomes.push_back(outcome);
+    }
+    if (accepted.outcomes.empty()) return true;
+
+    rt.last_error.clear();
+    ++rt.cycles_completed;
+    rt.last_cycle_id = accepted.cycle_id;
+    rt.last_cycle_at = accepted.completed_at;
+    rt.last_cycle_utc = accepted.completed_utc;
+    for (const auto& outcome : accepted.outcomes) {
+        rt.statistics.record(outcome);
+        if (!outcome.result.counts_as_attempt()) continue;
+        rt.last_probes.insert_or_assign(
+            outcome.target.id,
+            TargetProbeSummary{outcome.result.status, outcome.result.latency, outcome.result.error});
+    }
+
     std::vector<AlertEvent> emitted;
     try {
-        emitted = rt.alert_engine.process(event, *rt.statistics);
+        emitted = rt.alert_engine.process(accepted, rt.statistics);
     } catch (const std::exception& e) {
         ++rt.alert_failures;
         rt.last_error = std::string("alert processing failed: ") + e.what();
@@ -438,7 +479,7 @@ bool MonitoringSession::Impl::handle_cycle(Runtime& rt, const CycleEvent& event)
     }
 
     try {
-        (void)rt.diagnostics->process(event, *rt.statistics);
+        (void)rt.diagnostics->process(accepted, rt.statistics);
         rt.diagnostic_findings = rt.diagnostics->findings();
     } catch (const std::exception& e) {
         ++rt.diagnostic_failures;
@@ -471,7 +512,7 @@ bool MonitoringSession::Impl::handle_cycle(Runtime& rt, const CycleEvent& event)
 
     bool stored = false;
     try {
-        stored = storage->deliver(event);
+        stored = storage->deliver(accepted);
     } catch (const std::exception& e) {
         rt.last_error = std::string("storage delivery failed: ") + e.what();
     } catch (...) {
@@ -494,93 +535,50 @@ bool MonitoringSession::Impl::handle_cycle(Runtime& rt, const CycleEvent& event)
 }
 
 void MonitoringSession::Impl::add_target_locked(Target target) {
-    // Validate on a candidate copy before interrupting a running monitor.
-    TargetManager candidate = targets;
+    // Validate against the current catalog before persisting or touching the
+    // running monitor. A failed validation leaves monitoring untouched.
+    TargetManager candidate = catalog.manager_snapshot();
     candidate.add(target);
-    const bool was_running = runtime && runtime->controller->running();
-    stop_runtime_locked();
-    try {
-        storage->add_target(target);
-        targets = std::move(candidate);
-    } catch (...) {
-        if (was_running) {
-            try {
-                start_monitor_locked();
-            } catch (...) {
-            }
-        }
-        throw;
-    }
-    if (was_running) start_monitor_locked();
-    else publish_idle_locked();
+    storage->add_target(target);
+    std::lock_guard state_lock(state_mutex);
+    catalog.add(std::move(target));
+    publish_after_target_change_unlocked(runtime.get());
 }
 
 void MonitoringSession::Impl::edit_target_locked(const Target& updated) {
-    TargetManager candidate = targets;
+    TargetManager candidate = catalog.manager_snapshot();
     candidate.edit(updated);
-    const bool was_running = runtime && runtime->controller->running();
-    stop_runtime_locked();
-    try {
-        storage->edit_target(updated);
-        targets = std::move(candidate);
-    } catch (...) {
-        if (was_running) {
-            try {
-                start_monitor_locked();
-            } catch (...) {
-            }
-        }
-        throw;
+    storage->edit_target(updated);
+    std::lock_guard state_lock(state_mutex);
+    catalog.edit(updated);
+    if (runtime) {
+        runtime->statistics.forget(updated.id);
+        runtime->last_probes.erase(updated.id);
     }
-    if (was_running) start_monitor_locked();
-    else publish_idle_locked();
+    publish_after_target_change_unlocked(runtime.get());
 }
 
 bool MonitoringSession::Impl::remove_target_locked(std::string_view id) {
-    TargetManager candidate = targets;
-    if (!candidate.remove(id)) return false;
-    const bool was_running = runtime && runtime->controller->running();
-    stop_runtime_locked();
-    try {
-        storage->remove_target(id);
-        targets = std::move(candidate);
-    } catch (...) {
-        if (was_running) {
-            try {
-                start_monitor_locked();
-            } catch (...) {
-            }
-        }
-        throw;
+    if (!catalog.contains(id)) return false;
+    storage->remove_target(id);
+    std::lock_guard state_lock(state_mutex);
+    catalog.remove(id);
+    if (runtime) {
+        runtime->statistics.forget(id);
+        runtime->last_probes.erase(std::string{id});
     }
-    if (was_running) start_monitor_locked();
-    else publish_idle_locked();
+    publish_after_target_change_unlocked(runtime.get());
     return true;
 }
 
 bool MonitoringSession::Impl::set_enabled_locked(std::string_view id, bool enabled) {
-    TargetManager candidate = targets;
-    const auto* existing = candidate.find(id);
+    const auto existing = catalog.find(id);
     if (!existing) return false;
-    const bool unchanged = existing->enabled == enabled;
-    if (!candidate.set_enabled(id, enabled)) return false;
-    if (unchanged) return true;
-    const bool was_running = runtime && runtime->controller->running();
-    stop_runtime_locked();
-    try {
-        storage->set_enabled(id, enabled);
-        targets = std::move(candidate);
-    } catch (...) {
-        if (was_running) {
-            try {
-                start_monitor_locked();
-            } catch (...) {
-            }
-        }
-        throw;
-    }
-    if (was_running) start_monitor_locked();
-    else publish_idle_locked();
+    if (existing->enabled == enabled) return true;
+    storage->set_enabled(id, enabled);
+    std::lock_guard state_lock(state_mutex);
+    catalog.set_enabled(id, enabled);
+    publish_after_target_change_unlocked(runtime.get());
     return true;
 }
 
@@ -608,8 +606,8 @@ void MonitoringSession::Impl::apply_settings_locked(std::chrono::milliseconds in
     const bool interval_changed = interval.count() != interval_ms.load(std::memory_order_acquire);
     const bool alerts_changed = !same_alert_config(alerts, alert_config);
     bool timeout_changed = false;
-    TargetManager candidate = targets;
-    for (auto target : targets.list()) {
+    TargetManager candidate = catalog.manager_snapshot();
+    for (auto target : candidate.list()) {
         if (target.timeout == target_timeout) continue;
         target.timeout = target_timeout;
         candidate.edit(target);
@@ -623,7 +621,10 @@ void MonitoringSession::Impl::apply_settings_locked(std::chrono::milliseconds in
         if (timeout_changed) storage->set_all_timeouts(target_timeout);
         interval_ms.store(interval.count(), std::memory_order_release);
         alert_config = alerts;
-        if (timeout_changed) targets = std::move(candidate);
+        if (timeout_changed) {
+            std::lock_guard state_lock(state_mutex);
+            catalog.replace_all(std::move(candidate));
+        }
     } catch (...) {
         if (was_running) {
             try {

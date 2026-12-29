@@ -61,6 +61,14 @@ add_executable(mnm_runner_tests test_probe_runner.cpp)
 target_link_libraries(mnm_runner_tests PRIVATE mnm_application mnm_core)
 add_test(NAME mnm.runner COMMAND mnm_runner_tests)
 
+add_executable(mnm_live_presentation_tests test_live_presentation.cpp)
+target_link_libraries(mnm_live_presentation_tests PRIVATE mnm_application mnm_core)
+add_test(NAME mnm.live_presentation COMMAND mnm_live_presentation_tests)
+
+add_executable(mnm_live_target_catalog_tests test_live_target_catalog.cpp)
+target_link_libraries(mnm_live_target_catalog_tests PRIVATE mnm_application mnm_core)
+add_test(NAME mnm.live_target_catalog COMMAND mnm_live_target_catalog_tests)
+
 add_executable(mnm_target_tests test_target.cpp)
 target_link_libraries(mnm_target_tests PRIVATE mnm_core)
 add_test(NAME mnm.target COMMAND mnm_target_tests)

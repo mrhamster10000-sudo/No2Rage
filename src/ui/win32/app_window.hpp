@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <string>
 
@@ -49,6 +50,7 @@ private:
     void update_hover(DashboardControl control);
     void activate_control(DashboardControl control, std::size_t index);
     void request_start_stop(bool start);
+    void request_toggle_monitoring();
     void request_history(std::size_t offset);
     void request_quality();
     void leave_history_quality_views();
@@ -58,6 +60,7 @@ private:
     [[nodiscard]] bool settings_mutable() const noexcept;
     void send_target_save();
     void send_target_delete();
+    void apply_target_color(bool use_default, std::uint32_t color);
     void send_settings_save();
     void apply_settings_to_ui(const GuiSettings& settings);
     // Lightweight presentation transitions (view switch fade/slide, state
@@ -86,6 +89,7 @@ private:
     SettingsUiState settings_state_;
     GuiSettings applied_settings_;
     GuiSettings pending_settings_;
+    std::map<std::string, std::uint32_t, std::less<>> pending_target_colors_;
     std::filesystem::path database_path_;
     std::filesystem::path settings_path_;
     std::unique_ptr<MonitoringHost> host_;

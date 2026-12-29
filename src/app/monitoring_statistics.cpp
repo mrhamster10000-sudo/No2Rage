@@ -6,6 +6,11 @@ void MonitoringStatistics::reset() {
     entries_.clear();
 }
 
+void MonitoringStatistics::forget(std::string_view target_id) {
+    std::lock_guard lock(mutex_);
+    entries_.erase(std::string(target_id));
+}
+
 void MonitoringStatistics::record(const TargetProbeOutcome& outcome) {
     record(outcome.target.id, outcome.result);
 }

@@ -185,18 +185,22 @@ void test_new_run_clears_history() {
           "decreasing cycle count must clear and restart history");
 }
 
-void test_history_cap_and_pruning() {
+void test_all_targets_history_and_pruning() {
     DashboardModel model;
     std::vector<Target> many;
     for (int i = 0; i < 10; ++i) many.push_back(target(std::to_string(i), i != 8 && i != 9));
     auto snapshot = running_snapshot(1, 0, many);
     for (auto& entry : snapshot.targets) set_attempt(entry, 1, success(5));
     check(model.apply(snapshot), "many-target snapshot rejected");
-    check(model.ping_histories().size() == dashboard_max_chart_targets,
-          "chart histories must be capped");
+    check(model.ping_histories().size() == 10, "chart histories must include every configured target");
     check(model.active_target_count() == 8, "active target count mismatch with disabled targets");
-    check(model.find_ping_history("7") != nullptr && model.find_ping_history("8") == nullptr,
-          "chart histories must be the first bounded targets");
+    check(model.find_ping_history("0") != nullptr && model.find_ping_history("7") != nullptr &&
+              model.find_ping_history("8") != nullptr && model.find_ping_history("9") != nullptr,
+          "chart histories must not be capped to the first eight targets");
+    for (const auto& history : model.ping_histories()) {
+        check(history.samples.size() == 1,
+              "every configured target must receive its own chart sample");
+    }
 
     auto smaller = running_snapshot(2, 0, {target("7")});
     set_attempt(smaller.targets[0], 1, success(9));
@@ -217,6 +221,144 @@ void test_history_cap_and_pruning() {
     check(missing_probe.find_ping_history("1")->samples.size() == 1,
           "only observations with a latest probe may append samples");
 }
+
+void test_chart_colors_and_series_visibility() {
+    DashboardModel model;
+    check(model.apply(running_snapshot(1, 0, {target("1"), target("2"), target("3")})),
+          "initial color snapshot rejected");
+    auto cycle = running_snapshot(2, 1, {target("1"), target("2"), target("3")});
+    for (auto& entry : cycle.targets) set_attempt(entry, 1, success(10));
+    check(model.apply(cycle), "color cycle snapshot rejected");
+    for (const auto& history : model.ping_histories()) {
+        check(!history.custom_color.has_value() && history.visible,
+              "defaults must use theme palette and be visible");
+    }
+
+    // Configuring colors applies immediately without dropping samples; entries
+    // for targets that do not exist yet are kept for when they appear.
+    model.set_chart_colors({{"1", 0x112233u}, {"3", 0xAABBCCu}, {"4", 0x445566u}, {"ghost", 0x010203u}});
+    check(model.find_ping_history("1")->custom_color == std::optional<std::uint32_t>{0x112233u} &&
+              !model.find_ping_history("2")->custom_color.has_value() &&
+              model.find_ping_history("3")->custom_color == std::optional<std::uint32_t>{0xAABBCCu} &&
+              model.find_ping_history("1")->samples.size() == 1 &&
+              *model.find_ping_history("1")->samples.back().latency_ms == 10.0,
+          "color update must apply immediately and preserve samples");
+
+    auto next = running_snapshot(3, 2, {target("1"), target("2"), target("3"), target("4")});
+    for (auto& entry : next.targets) set_attempt(entry, 2, success(20));
+    check(model.apply(next), "color second cycle rejected");
+    check(model.find_ping_history("4") &&
+              model.find_ping_history("4")->custom_color == std::optional<std::uint32_t>{0x445566u} &&
+              model.find_ping_history("1")->custom_color == std::optional<std::uint32_t>{0x112233u} &&
+              model.find_ping_history("1")->samples.size() == 2,
+          "colors must persist across snapshots and reach newly appearing targets");
+
+    // Replacing the color map clears removed overrides immediately.
+    model.set_chart_colors({{"1", 0x112233u}, {"3", 0x000001u}});
+    check(model.find_ping_history("1")->custom_color == std::optional<std::uint32_t>{0x112233u} &&
+              model.find_ping_history("3")->custom_color == std::optional<std::uint32_t>{0x000001u} &&
+              !model.find_ping_history("4")->custom_color.has_value(),
+          "replacing the color map did not update every history");
+
+    // Hiding a series keeps its samples, keeps collecting, and persists across
+    // snapshots and runs; visibility can be toggled independently per target.
+    check(model.series_visible("1") && model.find_ping_history("1")->visible,
+          "series must start visible");
+    check(!model.toggle_series_visibility("1"), "toggle must report hidden state");
+    check(!model.series_visible("1") && !model.find_ping_history("1")->visible &&
+              model.find_ping_history("1")->samples.size() == 2,
+          "hidden series must retain samples");
+    check(!model.toggle_series_visibility("5"), "hidden-without-history target not tracked");
+    check(model.series_visible("2") && model.find_ping_history("2")->visible &&
+              model.find_ping_history("3")->visible,
+          "other series must stay visible");
+
+    auto hidden_cycle = running_snapshot(4, 3, {target("1"), target("2"), target("3"), target("4"), target("5")});
+    for (auto& entry : hidden_cycle.targets) set_attempt(entry, 3, success(30));
+    check(model.apply(hidden_cycle), "hidden series snapshot rejected");
+    const auto* hidden = model.find_ping_history("1");
+    const auto* appeared_hidden = model.find_ping_history("5");
+    check(hidden && !hidden->visible && hidden->samples.size() == 3 &&
+              *hidden->samples.back().latency_ms == 30.0,
+          "hidden series must keep collecting samples without becoming visible");
+    check(appeared_hidden && !appeared_hidden->visible,
+          "visibility choice must apply to a target that appears later");
+
+    model.set_series_visible("1", true);
+    check(model.series_visible("1") && model.find_ping_history("1")->visible,
+          "explicit show failed");
+    check(model.toggle_series_visibility("2") == false && !model.find_ping_history("2")->visible,
+          "second series must toggle independently");
+
+    // Stop preserves histories/flags; starting a new run resets samples but
+    // retains per-target color and visibility choices.
+    auto stopped = stopped_snapshot(5, {target("1"), target("2"), target("3"), target("4"), target("5")});
+    stopped.cycles_completed = 3;
+    check(model.apply(stopped), "stopped snapshot rejected");
+    check(model.find_ping_history("1")->samples.size() == 3 &&
+              model.find_ping_history("1")->visible &&
+              !model.find_ping_history("2")->visible,
+          "stopped snapshot must preserve histories and visibility");
+    auto restarted = running_snapshot(6, 0, {target("1"), target("2"), target("3"), target("5")});
+    check(model.apply(restarted), "restarted snapshot rejected");
+    const auto* restarted1 = model.find_ping_history("1");
+    const auto* restarted2 = model.find_ping_history("2");
+    const auto* restarted3 = model.find_ping_history("3");
+    const auto* restarted5 = model.find_ping_history("5");
+    check(restarted1 && restarted2 && restarted3 && restarted5, "restarted histories missing");
+    check(restarted1->samples.empty(), "new run must clear samples");
+    check(restarted1->custom_color == std::optional<std::uint32_t>{0x112233u} &&
+              restarted3->custom_color == std::optional<std::uint32_t>{0x000001u} &&
+              !restarted2->custom_color.has_value() && !restarted5->custom_color.has_value(),
+          "new run must preserve color preferences");
+    check(restarted1->visible && !restarted2->visible && !restarted5->visible,
+          "new run must preserve visibility preferences");
+}
+
+void test_many_target_chart_series_colors_and_visibility() {
+    DashboardModel model;
+    std::vector<Target> many;
+    for (int i = 0; i < 24; ++i) many.push_back(target("m" + std::to_string(i)));
+    auto first = running_snapshot(1, 0, many);
+    for (std::size_t i = 0; i < first.targets.size(); ++i) {
+        set_attempt(first.targets[i], 1, success(static_cast<int>(i + 1)));
+    }
+    check(model.apply(first), "24-target snapshot rejected");
+    check(model.ping_histories().size() == 24,
+          "every configured target must be retained as a chart series");
+    check(model.find_ping_history("m23") && model.find_ping_history("m23")->samples.size() == 1,
+          "series beyond the first eight must collect samples");
+
+    model.set_chart_colors({{"m0", 0x102030u}, {"m23", 0xA0B0C0u}});
+    check(model.find_ping_history("m0")->custom_color == std::optional<std::uint32_t>{0x102030u} &&
+              model.find_ping_history("m23")->custom_color == std::optional<std::uint32_t>{0xA0B0C0u} &&
+              !model.find_ping_history("m12")->custom_color.has_value(),
+          "colors must be independent for series beyond eight");
+    check(!model.toggle_series_visibility("m23"), "late series visibility toggle failed");
+    check(!model.toggle_series_visibility("m2"), "early series visibility toggle failed");
+    check(model.find_ping_history("m23") && !model.find_ping_history("m23")->visible &&
+              model.find_ping_history("m2") && !model.find_ping_history("m2")->visible &&
+              model.find_ping_history("m12") && model.find_ping_history("m12")->visible,
+          "hiding late series must not hide the others");
+
+    auto second = running_snapshot(2, 1, many);
+    for (auto& entry : second.targets) set_attempt(entry, 2, success(40));
+    check(model.apply(second), "second 24-target snapshot rejected");
+    check(model.ping_histories().size() == 24,
+          "snapshot update dropped a series beyond eight");
+    const auto* first_series = model.find_ping_history("m0");
+    const auto* late_series = model.find_ping_history("m23");
+    const auto* middle_series = model.find_ping_history("m12");
+    check(first_series && first_series->samples.size() == 2 &&
+              first_series->custom_color == std::optional<std::uint32_t>{0x102030u} &&
+              first_series->visible,
+          "first series color or samples lost across snapshots");
+    check(late_series && late_series->samples.size() == 2 && !late_series->visible &&
+              late_series->custom_color == std::optional<std::uint32_t>{0xA0B0C0u},
+          "late series color, visibility, or samples lost across snapshots");
+    check(middle_series && middle_series->samples.size() == 2 && middle_series->visible,
+          "middle series must keep collecting with the other series");
+}
 }
 
 int main() {
@@ -225,7 +367,9 @@ int main() {
         test_samples_sequence_and_failures();
         test_bounded_history_and_coalesced_attempts();
         test_new_run_clears_history();
-        test_history_cap_and_pruning();
+        test_all_targets_history_and_pruning();
+        test_chart_colors_and_series_visibility();
+        test_many_target_chart_series_colors_and_visibility();
     } catch (const std::exception& error) {
         std::cerr << "dashboard model test failed: " << error.what() << '\n';
         return 1;

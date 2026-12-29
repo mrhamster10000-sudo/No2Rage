@@ -1,6 +1,9 @@
 #include "mnm/app/probe_runner.hpp"
 
+#include "mnm/app/live_target_catalog.hpp"
+
 #include <chrono>
+#include <functional>
 #include <iostream>
 #include <stdexcept>
 #include <utility>
@@ -60,6 +63,9 @@ void test_enabled_only_order_and_request_parameters() {
               outcomes[0].target.ipv4 == "192.0.2.2" && outcomes[0].target.timeout == 250ms &&
               outcomes[0].result.status == Success && outcomes[0].result.target == "192.0.2.2" &&
               outcomes[0].result.latency == std::optional<ProbeLatency>{3ms}, "first outcome mismatch");
+    check(outcomes[0].target_revision == 0 && outcomes[1].target_revision == 0 &&
+              outcomes[2].target_revision == 0,
+          "legacy manager outcomes must not carry a live revision");
     check(outcomes[1].target.id == "t-b" && outcomes[1].result.status == Success &&
               outcomes[1].result.latency == std::optional<ProbeLatency>{7ms}, "second outcome mismatch");
     check(outcomes[2].target.id == "t-c" && outcomes[2].result.status == Success &&
@@ -122,6 +128,22 @@ void test_no_enabled_targets() {
     check(disabled_source.requests.empty(), "disabled targets must not be probed");
 }
 
+class LiveProbeSource final : public ProbeSource {
+public:
+    using Handler = std::function<ProbeResult(const ProbeRequest&)>;
+    explicit LiveProbeSource(Handler handler) : handler_(std::move(handler)) {}
+
+    ProbeResult probe(const ProbeRequest& request, std::stop_token) const override {
+        requests.push_back(request);
+        return handler_(request);
+    }
+
+    mutable std::vector<ProbeRequest> requests;
+
+private:
+    Handler handler_;
+};
+
 class StoppingProbeSource final : public ProbeSource {
 public:
     explicit StoppingProbeSource(std::stop_source& stop) : stop_(stop) {}
@@ -160,6 +182,134 @@ void test_cancellation() {
     check(cancelled.requests.size() == 1, "a cancelled probe result must end the cycle");
     check(cancelled_outcomes.size() == 1 && cancelled_outcomes[0].result.status == Cancelled, "cancelled outcome missing");
 }
+
+void test_live_catalog_probes_enabled_targets_with_revisions() {
+    LiveTargetCatalog catalog;
+    const auto rev_a = catalog.add(make_target("t-a", "192.0.2.2", true, 250ms));
+    (void)catalog.add(make_target("t-disabled", "192.0.2.3", false, 300ms));
+    const auto rev_b = catalog.add(make_target("t-b", "198.51.100.4", true, 750ms));
+    const LiveProbeSource source([](const ProbeRequest& request) {
+        return ProbeResult{request.target, Success, 3ms};
+    });
+
+    const auto outcomes = run_probes(catalog, source);
+    check(source.requests.size() == 2 && source.requests[0].target == "192.0.2.2" &&
+              source.requests[0].timeout == 250ms && source.requests[1].target == "198.51.100.4" &&
+              source.requests[1].timeout == 750ms,
+          "live catalog request parameters mismatch");
+    check(outcomes.size() == 2, "live catalog expected one outcome per enabled target");
+    check(outcomes[0].target.id == "t-a" && outcomes[0].target_revision == rev_a &&
+              outcomes[0].result.status == Success && outcomes[0].result.latency == 3ms,
+          "first live outcome revision mismatch");
+    check(outcomes[1].target.id == "t-b" && outcomes[1].target_revision == rev_b &&
+              outcomes[1].result.status == Success,
+          "second live outcome revision mismatch");
+    check(outcomes[0].target_revision != outcomes[1].target_revision && rev_a < rev_b,
+          "live outcomes must carry distinct target revisions");
+}
+
+void test_live_catalog_skips_targets_mutated_during_cycle() {
+    LiveTargetCatalog catalog;
+    (void)catalog.add(make_target("a", "192.0.2.1"));
+    (void)catalog.add(make_target("b", "192.0.2.2"));
+    (void)catalog.add(make_target("c", "192.0.2.3"));
+    const LiveProbeSource source([&](const ProbeRequest& request) {
+        if (request.target == "192.0.2.1") {
+            // Edit b and remove c after the cycle snapshot but before their probes.
+            catalog.edit(make_target("b", "192.0.2.22"));
+            (void)catalog.remove("c");
+        }
+        return ProbeResult{request.target, Success, 4ms};
+    });
+
+    const auto outcomes = run_probes(catalog, source);
+    check(source.requests.size() == 1 && source.requests[0].target == "192.0.2.1",
+          "targets mutated before their probe must be skipped");
+    check(outcomes.size() == 1 && outcomes[0].target.id == "a" && outcomes[0].target_revision != 0,
+          "only the unchanged target outcome should remain");
+    check(catalog.find("b") && catalog.find("b")->ipv4 == "192.0.2.22" && !catalog.contains("c"),
+          "concurrent mutations were not applied");
+}
+
+void test_live_catalog_drops_outcome_when_target_changes_in_flight() {
+    {
+        LiveTargetCatalog catalog;
+        (void)catalog.add(make_target("a", "192.0.2.1"));
+        const LiveProbeSource source([&](const ProbeRequest& request) {
+            // Disable the probed target while its probe is running.
+            catalog.set_enabled("a", false);
+            return ProbeResult{request.target, Timeout};
+        });
+        check(run_probes(catalog, source).empty(),
+              "outcome of a target disabled during its probe must be dropped");
+    }
+    {
+        LiveTargetCatalog catalog;
+        (void)catalog.add(make_target("a", "192.0.2.1"));
+        const LiveProbeSource source([&](const ProbeRequest& request) {
+            // Delete and re-add the same ID during the probe. Even though the
+            // replacement is enabled, its revision is new.
+            (void)catalog.remove("a");
+            (void)catalog.add(make_target("a", "192.0.2.1"));
+            return ProbeResult{request.target, Success, 5ms};
+        });
+        check(run_probes(catalog, source).empty(),
+              "outcome from a replaced target revision must be dropped");
+    }
+    {
+        LiveTargetCatalog catalog;
+        (void)catalog.add(make_target("a", "192.0.2.1"));
+        const LiveProbeSource source([&](const ProbeRequest& request) {
+            // Edit the target to a new timeout during its probe.
+            catalog.edit(make_target("a", "192.0.2.1", true, 999ms));
+            return ProbeResult{request.target, Success, 5ms};
+        });
+        check(run_probes(catalog, source).empty(),
+              "outcome of a target edited during its probe must be dropped");
+    }
+    {
+        LiveTargetCatalog catalog;
+        (void)catalog.add(make_target("a", "192.0.2.1"));
+        (void)catalog.add(make_target("b", "192.0.2.2"));
+        const LiveProbeSource source([&](const ProbeRequest& request) {
+            // Remove a while b is being probed (a already produced its outcome).
+            // The final filter must drop a's earlier outcome too.
+            if (request.target == "192.0.2.2") (void)catalog.remove("a");
+            return ProbeResult{request.target, Success, 5ms};
+        });
+        const auto outcomes = run_probes(catalog, source);
+        check(outcomes.size() == 1 && outcomes[0].target.id == "b",
+              "earlier outcome for a target removed later in the cycle must be dropped");
+    }
+}
+
+void test_live_catalog_cancellation_and_empty() {
+    LiveTargetCatalog empty;
+    const LiveProbeSource no_probes([](const ProbeRequest&) -> ProbeResult {
+        throw std::runtime_error("empty catalog must not probe");
+    });
+    check(run_probes(empty, no_probes).empty() && no_probes.requests.empty(),
+          "empty live catalog must not probe");
+
+    LiveTargetCatalog catalog;
+    (void)catalog.add(make_target("t-a", "192.0.2.2", true, 250ms));
+    (void)catalog.add(make_target("t-b", "198.51.100.4", true, 750ms));
+    std::stop_source pre_stopped;
+    pre_stopped.request_stop();
+    check(run_probes(catalog, no_probes, pre_stopped.get_token()).empty(),
+          "pre-cancelled live run must not probe");
+
+    std::stop_source cancelled;
+    const LiveProbeSource cancelling([&](const ProbeRequest& request) {
+        if (request.target == "192.0.2.2") cancelled.request_stop();
+        return ProbeResult{request.target, Cancelled};
+    });
+    const auto outcomes = run_probes(catalog, cancelling, cancelled.get_token());
+    check(cancelling.requests.size() == 1 && outcomes.size() == 1 &&
+              outcomes[0].target.id == "t-a" && outcomes[0].result.status == Cancelled &&
+              outcomes[0].target_revision != 0,
+          "cancelled live probe must stop the cycle and retain its current revision");
+}
 }
 
 int main() {
@@ -169,6 +319,10 @@ int main() {
         test_default_targets();
         test_no_enabled_targets();
         test_cancellation();
+        test_live_catalog_probes_enabled_targets_with_revisions();
+        test_live_catalog_skips_targets_mutated_during_cycle();
+        test_live_catalog_drops_outcome_when_target_changes_in_flight();
+        test_live_catalog_cancellation_and_empty();
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

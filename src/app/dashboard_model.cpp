@@ -28,25 +28,38 @@ bool DashboardModel::apply(const MonitoringSnapshot& incoming) {
 
     const bool running = incoming.state == MonitoringRunState::Running;
     std::vector<TargetPingHistory> next_histories;
-    next_histories.reserve(std::min(incoming.targets.size(), dashboard_max_chart_targets));
+    next_histories.reserve(incoming.targets.size());
     std::map<std::string, std::uint64_t, std::less<>> next_attempts;
+    // Index prior histories once so carrying samples forward stays linear in
+    // the number of configured targets, even with many chart series.
+    std::map<std::string, std::size_t, std::less<>> previous_by_id;
+    for (std::size_t i = 0; i < histories_.size(); ++i) {
+        previous_by_id.emplace(histories_[i].target_id, i);
+    }
 
     for (const auto& entry : incoming.targets) {
-        if (next_histories.size() >= dashboard_max_chart_targets) break;
         TargetPingHistory history;
         history.target_id = entry.target.id;
         history.display_name = entry.target.display_name;
         history.ipv4 = entry.target.ipv4;
-        const auto existing =
-            std::find_if(histories_.begin(), histories_.end(), [&](const TargetPingHistory& candidate) {
-                return candidate.target_id == entry.target.id;
-            });
-        if (existing != histories_.end()) history.samples = std::move(existing->samples);
+        const auto existing = previous_by_id.find(history.target_id);
+        if (existing != previous_by_id.end()) {
+            history.samples = std::move(histories_[existing->second].samples);
+        }
+        const auto color = chart_colors_.find(history.target_id);
+        if (color != chart_colors_.end()) history.custom_color = color->second;
+        const auto visibility = series_visibility_.find(history.target_id);
+        if (visibility != series_visibility_.end()) history.visible = visibility->second;
 
         if (running) {
             const std::uint64_t attempted = entry.statistics.attempted;
             const auto seen = attempts_seen_.find(entry.target.id);
-            const std::uint64_t previous = seen == attempts_seen_.end() ? 0 : seen->second;
+            std::uint64_t previous = seen == attempts_seen_.end() ? 0 : seen->second;
+            if (attempted < previous) {
+                // The target was edited and its runtime statistics restarted.
+                history.samples.clear();
+                previous = 0;
+            }
             if (attempted > previous && entry.last_probe) {
                 PingHistorySample sample;
                 if (entry.last_probe->status == ProbeStatus::Success && entry.last_probe->latency) {
@@ -84,5 +97,36 @@ const TargetPingHistory* DashboardModel::find_ping_history(std::string_view targ
         if (history.target_id == target_id) return &history;
     }
     return nullptr;
+}
+
+void DashboardModel::set_chart_colors(std::map<std::string, std::uint32_t, std::less<>> colors) {
+    chart_colors_ = std::move(colors);
+    for (auto& history : histories_) {
+        const auto color = chart_colors_.find(history.target_id);
+        history.custom_color = color == chart_colors_.end() ? std::nullopt
+                                                            : std::optional<std::uint32_t>{color->second};
+    }
+}
+
+bool DashboardModel::toggle_series_visibility(std::string_view target_id) {
+    const auto current = series_visibility_.find(target_id);
+    const bool next = current == series_visibility_.end() ? false : !current->second;
+    series_visibility_.insert_or_assign(std::string(target_id), next);
+    for (auto& history : histories_) {
+        if (history.target_id == target_id) history.visible = next;
+    }
+    return next;
+}
+
+void DashboardModel::set_series_visible(std::string_view target_id, bool visible) {
+    series_visibility_.insert_or_assign(std::string(target_id), visible);
+    for (auto& history : histories_) {
+        if (history.target_id == target_id) history.visible = visible;
+    }
+}
+
+bool DashboardModel::series_visible(std::string_view target_id) const noexcept {
+    const auto it = series_visibility_.find(target_id);
+    return it == series_visibility_.end() ? true : it->second;
 }
 }

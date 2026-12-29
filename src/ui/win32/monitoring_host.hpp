@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -45,7 +46,13 @@ struct MonitoringHostUpdate {
     std::uint64_t dropped_alerts = 0;
 };
 
-enum class HostOperationKind { AddTarget, EditTarget, RemoveTarget, ApplySettings };
+enum class HostOperationKind {
+    AddTarget,
+    EditTarget,
+    RemoveTarget,
+    ApplySettings,
+    SetTargetColors
+};
 
 struct HostOperationResult {
     std::uint64_t request_id = 0;
@@ -56,9 +63,10 @@ struct HostOperationResult {
 
 // Owns the MonitoringSession and its SQLite/history work on a dedicated worker
 // thread. The UI thread only receives coalesced immutable snapshots and short
-// status/operation notices through PostMessage. Target mutations are rejected
-// on the worker while monitoring is running; settings are saved atomically and
-// applied to the running session at most once.
+// status/operation notices through PostMessage. Target mutations apply live
+// whether monitoring is running or stopped; settings are saved atomically and
+// applied to the running session at most once. Chart color changes persist
+// without restarting the monitoring worker.
 class MonitoringHost final {
 public:
     MonitoringHost(HWND window, UINT update_message, UINT status_message, UINT shutdown_message,
@@ -87,6 +95,8 @@ public:
                                       std::string address, bool enabled);
     std::uint64_t request_remove_target(std::string target_id);
     std::uint64_t request_apply_settings(const GuiSettings& settings);
+    std::uint64_t request_set_target_colors(
+        std::map<std::string, std::uint32_t, std::less<>> target_colors);
 
     [[nodiscard]] MonitoringHostStatus status() const;
     // Removes the single coalesced pending snapshot and drains the bounded
@@ -95,7 +105,16 @@ public:
     [[nodiscard]] std::vector<HostOperationResult> take_operation_results();
 
 private:
-    enum class CommandType { Start, Stop, Shutdown, AddTarget, EditTarget, RemoveTarget, ApplySettings };
+    enum class CommandType {
+        Start,
+        Stop,
+        Shutdown,
+        AddTarget,
+        EditTarget,
+        RemoveTarget,
+        ApplySettings,
+        SetTargetColors
+    };
     struct Command {
         CommandType type = CommandType::Start;
         std::uint64_t request_id = 0;
@@ -104,6 +123,7 @@ private:
         std::string address;
         bool enabled = true;
         GuiSettings settings;
+        std::map<std::string, std::uint32_t, std::less<>> target_colors;
     };
     static constexpr std::size_t max_queued_commands = 32;
 

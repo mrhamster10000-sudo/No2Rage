@@ -1,5 +1,7 @@
 #include "mnm/app/monitor.hpp"
 
+#include "mnm/app/live_target_catalog.hpp"
+
 #include <condition_variable>
 #include <stdexcept>
 #include <utility>
@@ -30,7 +32,17 @@ const MonitorClock& default_clock() {
 
 MonitorController::MonitorController(const TargetManager& targets, const ProbeSource& source,
                                      MonitorOptions options)
-    : targets_(targets), source_(source), options_(std::move(options)) {
+    : targets_(&targets), source_(source), options_(std::move(options)) {
+    if (options_.interval <= std::chrono::milliseconds::zero())
+        throw std::invalid_argument("monitor interval must be positive");
+    if (options_.initial_cycle_id == 0)
+        throw std::invalid_argument("initial cycle id must be positive");
+    next_cycle_id_ = options_.initial_cycle_id - 1;
+}
+
+MonitorController::MonitorController(const LiveTargetCatalog& targets, const ProbeSource& source,
+                                     MonitorOptions options)
+    : live_targets_(&targets), source_(source), options_(std::move(options)) {
     if (options_.interval <= std::chrono::milliseconds::zero())
         throw std::invalid_argument("monitor interval must be positive");
     if (options_.initial_cycle_id == 0)
@@ -80,7 +92,18 @@ std::uint64_t MonitorController::sink_failure_count() const noexcept {
 void MonitorController::run(std::stop_token stop) {
     const MonitorClock& clock = options_.clock ? *options_.clock : default_clock();
     while (!stop.stop_requested()) {
-        auto outcomes = run_probes(targets_, source_, stop);
+        auto outcomes = live_targets_ ? run_probes(*live_targets_, source_, stop)
+                                      : run_probes(*targets_, source_, stop);
+        if (live_targets_ && !outcomes.empty()) {
+            std::vector<TargetProbeOutcome> current;
+            current.reserve(outcomes.size());
+            for (auto& outcome : outcomes) {
+                if (live_targets_->is_current(outcome.target.id, outcome.target_revision)) {
+                    current.push_back(std::move(outcome));
+                }
+            }
+            outcomes.swap(current);
+        }
         if (!outcomes.empty()) {
             CycleEvent event{++next_cycle_id_, clock.now(), std::move(outcomes)};
             for (const auto& outcome : event.outcomes) statistics_.record(outcome);

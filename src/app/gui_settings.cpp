@@ -19,8 +19,67 @@
 
 namespace mnm {
 namespace {
-constexpr std::string_view format_version = "2";
+constexpr std::string_view format_version = "3";
 constexpr std::size_t max_settings_file_bytes = 8192;
+
+char upper_hex(unsigned value) noexcept {
+    return static_cast<char>(value < 10 ? '0' + value : 'A' + (value - 10));
+}
+
+int hex_value(char c) noexcept {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+// Target IDs are arbitrary non-empty strings, so settings encode them as hex
+// bytes to keep color lines unambiguous.
+std::string encode_target_id(std::string_view id) {
+    std::string result;
+    result.reserve(id.size() * 2);
+    for (const unsigned char byte : id) {
+        result.push_back(upper_hex(byte >> 4));
+        result.push_back(upper_hex(byte & 0x0f));
+    }
+    return result;
+}
+
+bool decode_target_id(std::string_view encoded, std::string& id) {
+    if (encoded.empty() || encoded.size() % 2 != 0) return false;
+    id.clear();
+    id.reserve(encoded.size() / 2);
+    for (std::size_t i = 0; i < encoded.size(); i += 2) {
+        const int high = hex_value(encoded[i]);
+        const int low = hex_value(encoded[i + 1]);
+        if (high < 0 || low < 0) return false;
+        const unsigned char byte = static_cast<unsigned char>((high << 4) | low);
+        if (byte < 0x20 || byte == 0x7f) return false;
+        id.push_back(static_cast<char>(byte));
+    }
+    return !id.empty();
+}
+
+std::string format_color(std::uint32_t color) {
+    std::string result(6, '0');
+    for (int i = 5; i >= 0; --i) {
+        result[static_cast<std::size_t>(i)] = upper_hex(color & 0x0f);
+        color >>= 4;
+    }
+    return result;
+}
+
+bool parse_color(std::string_view text, std::uint32_t& color) noexcept {
+    if (text.size() != 6) return false;
+    std::uint32_t value = 0;
+    for (const char c : text) {
+        const int digit = hex_value(c);
+        if (digit < 0) return false;
+        value = (value << 4) | static_cast<std::uint32_t>(digit);
+    }
+    color = value;
+    return true;
+}
 
 bool parse_unsigned(std::string_view text, std::uint64_t& value) noexcept {
     if (text.empty()) return false;
@@ -68,6 +127,13 @@ std::string serialize_settings(const GuiSettings& settings) {
     text += "\ntheme=";
     text += gui_theme_name(settings.theme);
     text += "\n";
+    for (const auto& [target_id, color] : settings.target_colors) {
+        text += "color=";
+        text += encode_target_id(target_id);
+        text += ":";
+        text += format_color(color);
+        text += "\n";
+    }
     return text;
 }
 }  // namespace
@@ -106,6 +172,16 @@ bool validate_gui_settings(const GuiSettings& settings, std::string& error) {
     if (settings.theme != GuiTheme::Dark && settings.theme != GuiTheme::Light) {
         error = "Theme must be dark or light.";
         return false;
+    }
+    for (const auto& [target_id, color] : settings.target_colors) {
+        if (target_id.empty()) {
+            error = "Target color entries must name a target.";
+            return false;
+        }
+        if (color > 0xFFFFFFu) {
+            error = "Target colors must be 24-bit RGB values.";
+            return false;
+        }
     }
     error.clear();
     return true;
@@ -180,8 +256,10 @@ GuiSettingsLoadResult load_gui_settings(const std::filesystem::path& file) {
                 seen[0] = true;
                 if (value == "1") {
                     parsed_version = 1;
-                } else if (value == format_version) {
+                } else if (value == "2") {
                     parsed_version = 2;
+                } else if (value == format_version) {
+                    parsed_version = 3;
                 } else {
                     return invalid("unsupported settings version '" + std::string(value) + "'.");
                 }
@@ -214,6 +292,20 @@ GuiSettingsLoadResult load_gui_settings(const std::filesystem::path& file) {
                 seen[5] = true;
                 if (!parse_gui_theme(value, parsed.theme))
                     return invalid("theme must be 'dark' or 'light'.");
+            } else if (key == "color") {
+                const std::size_t colon = value.find(':');
+                if (colon == std::string_view::npos || value.find(':', colon + 1) != std::string_view::npos) {
+                    return invalid("color must use <hex-target-id>:<rrggbb>.");
+                }
+                std::string target_id;
+                std::uint32_t color = 0;
+                if (!decode_target_id(value.substr(0, colon), target_id))
+                    return invalid("color target id must be non-empty hex bytes.");
+                if (!parse_color(value.substr(colon + 1), color))
+                    return invalid("color must be exactly six hex digits.");
+                if (parsed.target_colors.find(target_id) != parsed.target_colors.end())
+                    return invalid("duplicate color for target '" + target_id + "'.");
+                parsed.target_colors.emplace(std::move(target_id), color);
             } else {
                 return invalid("unknown key '" + std::string(key) + "'.");
             }
@@ -229,6 +321,9 @@ GuiSettingsLoadResult load_gui_settings(const std::filesystem::path& file) {
         if (seen[5]) return invalid("theme is not supported by settings version 1.");
     } else if (!seen[5]) {
         return invalid("missing required key(s).");
+    }
+    if (parsed_version < 3 && !parsed.target_colors.empty()) {
+        return invalid("color is not supported by settings version " + std::to_string(parsed_version) + ".");
     }
     std::string range_error;
     if (!validate_gui_settings(parsed, range_error)) return invalid(range_error);

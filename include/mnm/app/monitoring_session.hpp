@@ -129,11 +129,14 @@ struct MonitoringSessionConfig {
     DiagnosticEngine* diagnostic_engine = nullptr;
 };
 
-// UI-neutral monitoring facade. It owns a SQLite application session, target
-// catalog and the running MonitorController. All public commands are
-// thread-safe. Target/interval changes stop and join the worker, apply and
-// persist the change, then restart monitoring when it was active, so the
-// controller never observes a concurrent TargetManager mutation.
+// UI-neutral monitoring facade. It owns a SQLite application session, live
+// target catalog and the running MonitorController. All public commands are
+// thread-safe. Target add/edit/enable/disable/delete changes are applied live
+// while monitoring runs: the worker is not stopped or restarted, new targets
+// are probed from the next cycle, disabled/removed targets stop receiving new
+// probes immediately, and in-flight results for edited, disabled or deleted
+// targets are discarded. Interval/probe-timeout settings changes still stop
+// and restart monitoring when active.
 //
 // Notifier callbacks never acquire the session lifecycle lock, and no UI
 // callback is required: state is consumed from the mailbox, snapshot and query

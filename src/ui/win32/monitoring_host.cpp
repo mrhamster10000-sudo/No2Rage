@@ -144,6 +144,14 @@ std::uint64_t MonitoringHost::request_apply_settings(const GuiSettings& settings
     return enqueue_operation(std::move(command));
 }
 
+std::uint64_t MonitoringHost::request_set_target_colors(
+    std::map<std::string, std::uint32_t, std::less<>> target_colors) {
+    Command command;
+    command.type = CommandType::SetTargetColors;
+    command.target_colors = std::move(target_colors);
+    return enqueue_operation(std::move(command));
+}
+
 MonitoringHostStatus MonitoringHost::status() const {
     std::lock_guard lock(status_mutex_);
     MonitoringHostStatus result = status_;
@@ -184,6 +192,7 @@ void MonitoringHost::lifecycle_main() {
     std::unique_ptr<InstanceLock> lock;
     std::unique_ptr<MonitoringSession> session;
     GuiSettings current_settings = initial_settings_;
+    std::uint64_t next_gui_target_id = 1;
     std::string startup_error;
     try {
         const std::filesystem::path& database_path = database_path_;
@@ -222,6 +231,25 @@ void MonitoringHost::lifecycle_main() {
         config.alert_sound = &sound_notifier_;
         session = std::make_unique<MonitoringSession>(std::move(config));
         owned_session_id_.store(session->session_id(), std::memory_order_release);
+        for (const auto& target : session->targets()) {
+            if (target.id.rfind("gui-", 0) != 0) continue;
+            const std::string suffix = target.id.substr(4);
+            if (suffix.empty()) continue;
+            std::uint64_t value = 0;
+            bool digits = true;
+            for (const char c : suffix) {
+                if (c < '0' || c > '9') {
+                    digits = false;
+                    break;
+                }
+                if (value > 1000000000ULL) {
+                    digits = false;
+                    break;
+                }
+                value = value * 10 + static_cast<std::uint64_t>(c - '0');
+            }
+            if (digits && value >= next_gui_target_id) next_gui_target_id = value + 1;
+        }
         // Apply the persisted timeout to stored targets without a running
         // monitor; this is a no-op when every target already matches.
         session->apply_settings(current_settings.interval, current_settings.timeout,
@@ -311,6 +339,9 @@ void MonitoringHost::lifecycle_main() {
                 case CommandType::ApplySettings:
                     result.kind = HostOperationKind::ApplySettings;
                     break;
+                case CommandType::SetTargetColors:
+                    result.kind = HostOperationKind::SetTargetColors;
+                    break;
                 default:
                     break;
                 }
@@ -342,26 +373,23 @@ void MonitoringHost::lifecycle_main() {
                         current_settings = command.settings;
                         result.success = true;
                         result.message = "Settings saved and applied.";
-                    } else {
-                        if (session->running()) {
-                            throw std::logic_error("Stop monitoring before changing targets.");
+                    } else if (command.type == CommandType::SetTargetColors) {
+                        GuiSettings candidate = current_settings;
+                        candidate.target_colors = command.target_colors;
+                        std::string validation_error;
+                        if (!validate_gui_settings(candidate, validation_error))
+                            throw std::invalid_argument(validation_error);
+                        std::string save_error;
+                        if (!save_gui_settings(settings_path_, candidate, save_error)) {
+                            throw std::runtime_error("Could not save settings: " + save_error);
                         }
+                        current_settings = std::move(candidate);
+                        result.success = true;
+                        result.message = "Chart colors saved.";
+                    } else {
                         if (command.type == CommandType::AddTarget) {
-                            std::string id;
-                            for (std::size_t n = 1;; ++n) {
-                                const std::string candidate = "gui-" + std::to_string(n);
-                                bool used = false;
-                                for (const auto& target : session->targets()) {
-                                    if (target.id == candidate) {
-                                        used = true;
-                                        break;
-                                    }
-                                }
-                                if (!used) {
-                                    id = candidate;
-                                    break;
-                                }
-                            }
+                            const std::string id =
+                                "gui-" + std::to_string(next_gui_target_id++);
                             session->add_target(Target{id, command.display_name, command.address,
                                                        command.enabled, current_settings.timeout});
                             result.success = true;

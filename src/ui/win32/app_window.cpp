@@ -344,6 +344,19 @@ LRESULT AppWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_ERASEBKGND:
         return 1;
     case WM_SIZE:
+        if (history_quality_.view == DashboardViewMode::Live) {
+            float width_dip = 0.0f;
+            float height_dip = 0.0f;
+            client_size_dip(width_dip, height_dip);
+            if (width_dip > 0.0f && height_dip > 0.0f) {
+                const std::size_t page = view_.normalize_chart_legend_page(
+                    width_dip, height_dip, model_, ui_state_);
+                if (page != ui_state_.chart_legend_page) {
+                    ui_state_.chart_legend_page = page;
+                    validate_focus();
+                }
+            }
+        }
         InvalidateRect(hwnd_, nullptr, FALSE);
         return 0;
     case WM_DPICHANGED:
@@ -519,6 +532,23 @@ void AppWindow::on_snapshot_message() {
         const std::size_t total = model_.snapshot().targets.size();
         const std::size_t max_page = total == 0 ? 0 : (total - 1) / target_page_size;
         if (targets_state_.page > max_page) targets_state_.page = max_page;
+        std::vector<Target> live_targets;
+        live_targets.reserve(model_.snapshot().targets.size());
+        for (const auto& entry : model_.snapshot().targets) live_targets.push_back(entry.target);
+        std::size_t expanded_before = ui_state_.live_rows.expanded_ids().size();
+        ui_state_.live_rows.prune(live_targets);
+        if (ui_state_.live_rows.expanded_ids().size() != expanded_before) changed = true;
+        float width_dip = 0.0f;
+        float height_dip = 0.0f;
+        client_size_dip(width_dip, height_dip);
+        if (width_dip > 0.0f && height_dip > 0.0f) {
+            const std::size_t page =
+                view_.normalize_chart_legend_page(width_dip, height_dip, model_, ui_state_);
+            if (page != ui_state_.chart_legend_page) {
+                ui_state_.chart_legend_page = page;
+                changed = true;
+            }
+        }
         if (!targets_state_.busy && !targets_state_.edit_id.empty()) {
             bool still_exists = false;
             for (const auto& entry : model_.snapshot().targets) {
@@ -599,6 +629,18 @@ void AppWindow::on_host_operation_message() {
                 // Roll the live theme preview back to the last applied settings.
                 settings_state_.theme = applied_settings_.theme;
                 history_quality_.theme = applied_settings_.theme;
+            }
+            break;
+        case HostOperationKind::SetTargetColors:
+            targets_state_.busy = false;
+            targets_state_.message = result.message;
+            targets_state_.message_error = !result.success;
+            if (result.success) {
+                applied_settings_.target_colors = pending_target_colors_;
+            } else {
+                // Roll back the optimistic chart color change.
+                ui_state_.target_colors = applied_settings_.target_colors;
+                model_.set_chart_colors(applied_settings_.target_colors);
             }
             break;
         }
@@ -762,8 +804,8 @@ void AppWindow::on_key_down(WPARAM wparam) {
 
     const DashboardControl control = focused_control_;
     const std::size_t index = focused_index_;
-    if (control == DashboardControl::Start || control == DashboardControl::Stop) {
-        request_start_stop(control == DashboardControl::Start);
+    if (control == DashboardControl::ToggleMonitoring) {
+        request_toggle_monitoring();
     } else {
         activate_control(control, index);
     }
@@ -781,6 +823,15 @@ void AppWindow::request_start_stop(bool start) {
     } else {
         host_->request_stop();
     }
+}
+
+void AppWindow::request_toggle_monitoring() {
+    if (!host_ || closing_) return;
+    const MonitoringToggleState toggle = monitoring_toggle_state(
+        ui_state_.host_ready, ui_state_.host_running, ui_state_.command_pending, closing_,
+        ui_state_.host_error);
+    if (!toggle.enabled) return;
+    request_start_stop(toggle.action == MonitoringToggleAction::Start);
 }
 
 void AppWindow::on_timer(WPARAM wparam) {
@@ -951,8 +1002,8 @@ void AppWindow::reset_target_form() {
 }
 
 bool AppWindow::targets_mutable() const noexcept {
-    return ui_state_.host_ready && !ui_state_.host_running && !ui_state_.command_pending &&
-           !ui_state_.host_error && !closing_ && !targets_state_.busy && active_operation_id_ == 0;
+    return ui_state_.host_ready && !ui_state_.command_pending && !ui_state_.host_error && !closing_ &&
+           !targets_state_.busy && active_operation_id_ == 0;
 }
 
 bool AppWindow::settings_mutable() const noexcept {
@@ -967,6 +1018,8 @@ void AppWindow::apply_settings_to_ui(const GuiSettings& settings) {
     settings_state_.visual_enabled = settings.visual_enabled;
     settings_state_.theme = settings.theme;
     history_quality_.theme = settings.theme;
+    ui_state_.target_colors = settings.target_colors;
+    model_.set_chart_colors(settings.target_colors);
 }
 
 void AppWindow::send_target_save() {
@@ -1006,6 +1059,34 @@ void AppWindow::send_target_delete() {
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
+void AppWindow::apply_target_color(bool use_default, std::uint32_t color) {
+    if (!targets_mutable() || !host_ || targets_state_.edit_id.empty()) return;
+    const std::string target_id = narrow_utf8(targets_state_.edit_id);
+    auto colors = ui_state_.target_colors;
+    if (use_default) {
+        colors.erase(target_id);
+    } else {
+        colors[target_id] = color & 0xFFFFFFu;
+    }
+    if (colors == ui_state_.target_colors) return;
+    pending_target_colors_ = colors;
+    ui_state_.target_colors = colors;
+    model_.set_chart_colors(colors);
+    targets_state_.focus = 0;
+    targets_state_.message.clear();
+    targets_state_.message_error = false;
+    targets_state_.busy = true;
+    active_operation_id_ = host_->request_set_target_colors(std::move(colors));
+    if (active_operation_id_ == 0) {
+        targets_state_.busy = false;
+        ui_state_.target_colors = applied_settings_.target_colors;
+        model_.set_chart_colors(applied_settings_.target_colors);
+        targets_state_.message = "Monitoring host is shutting down.";
+        targets_state_.message_error = true;
+    }
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
 void AppWindow::send_settings_save() {
     if (!settings_mutable() || !host_) return;
     std::chrono::milliseconds interval;
@@ -1023,6 +1104,7 @@ void AppWindow::send_settings_save() {
     candidate.sound_enabled = settings_state_.sound_enabled;
     candidate.visual_enabled = settings_state_.visual_enabled;
     candidate.theme = settings_state_.theme;
+    candidate.target_colors = ui_state_.target_colors;
     std::string validation_error;
     if (!validate_gui_settings(candidate, validation_error)) {
         settings_state_.message = validation_error;
@@ -1112,6 +1194,38 @@ void AppWindow::activate_control(DashboardControl control, std::size_t index) {
         history_quality_.quality_range = QualityPeriodPreset::Last30Days;
         request_quality();
         break;
+    case DashboardControl::LiveRowToggle:
+        if (model_.has_snapshot() && index < model_.snapshot().targets.size()) {
+            ui_state_.live_rows.toggle(model_.snapshot().targets[index].target.id);
+        }
+        break;
+    case DashboardControl::ChartLegend: {
+        const auto& histories = model_.ping_histories();
+        if (index < histories.size()) model_.toggle_series_visibility(histories[index].target_id);
+        break;
+    }
+    case DashboardControl::ChartLegendPrev:
+    case DashboardControl::ChartLegendNext: {
+        float width_dip = 0.0f;
+        float height_dip = 0.0f;
+        client_size_dip(width_dip, height_dip);
+        const std::size_t current =
+            view_.normalize_chart_legend_page(width_dip, height_dip, model_, ui_state_);
+        if (control == DashboardControl::ChartLegendPrev) {
+            ui_state_.chart_legend_page = current > 0 ? current - 1 : 0;
+        } else {
+            ui_state_.chart_legend_page = current + 1;
+        }
+        break;
+    }
+    case DashboardControl::TargetColorDefault:
+        apply_target_color(true, 0);
+        break;
+    case DashboardControl::TargetColor:
+        if (index < live_chart_preset_colors.size()) {
+            apply_target_color(false, live_chart_preset_colors[index]);
+        }
+        break;
     case DashboardControl::TargetRow:
         select_target(index);
         break;
@@ -1189,13 +1303,16 @@ void AppWindow::activate_control(DashboardControl control, std::size_t index) {
         settings_state_.message_error = false;
         break;
     }
-    case DashboardControl::SettingsDefaults:
+    case DashboardControl::SettingsDefaults: {
         if (!settings_mutable()) break;
-        apply_settings_to_ui(default_gui_settings());
+        GuiSettings defaults = default_gui_settings();
+        defaults.target_colors = applied_settings_.target_colors;
+        apply_settings_to_ui(defaults);
         settings_state_.focus = 0;
         settings_state_.message = "Defaults loaded. Click Save Settings to apply and persist them.";
         settings_state_.message_error = false;
         break;
+    }
     case DashboardControl::SettingsSave:
         send_settings_save();
         break;
@@ -1280,8 +1397,8 @@ void AppWindow::on_left_button_up(LPARAM lparam) {
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
     if (released_over.control != pressed || released_over.index != pressed_index || closing_) return;
 
-    if (pressed == DashboardControl::Start || pressed == DashboardControl::Stop) {
-        request_start_stop(pressed == DashboardControl::Start);
+    if (pressed == DashboardControl::ToggleMonitoring) {
+        request_toggle_monitoring();
     } else {
         activate_control(pressed, pressed_index);
     }

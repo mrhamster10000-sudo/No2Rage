@@ -56,6 +56,9 @@ public:
     MonitoringStatistics& operator=(const MonitoringStatistics&) = delete;
 
     void reset();
+    // Removes accumulated runtime statistics for one target (for example when
+    // the target is deleted or its definition is changed).
+    void forget(std::string_view target_id);
     void record(const TargetProbeOutcome& outcome);
     void record(std::string_view target_id, const ProbeResult& result);
 

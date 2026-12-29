@@ -13,7 +13,6 @@
 
 namespace mnm {
 inline constexpr std::size_t dashboard_max_ping_samples = 60;
-inline constexpr std::size_t dashboard_max_chart_targets = 8;
 
 // One dashboard chart observation. A null latency represents a counted failed
 // attempt (timeout or probe error) and is rendered as a gap.
@@ -27,13 +26,18 @@ struct TargetPingHistory {
     std::string display_name;
     std::string ipv4;
     std::deque<PingHistorySample> samples;
+    // Explicit 0xRRGGBB from GUI settings; nullopt uses the active theme palette.
+    std::optional<std::uint32_t> custom_color;
+    // Per-series legend visibility for the current UI session.
+    bool visible = true;
 };
 
 // UI-neutral dashboard model fed by immutable MonitoringSnapshots. It tracks
 // the latest snapshot, derives simple overall state, and keeps a bounded ping
-// sample history per target for the live chart. Duplicate or older sequenced
-// snapshots are ignored. A fresh monitoring run (the session restarts its
-// runtime and cycles) clears chart history.
+// sample history for every configured target so the live chart can show and
+// toggle all series independently. Duplicate or older sequenced snapshots are
+// ignored. A fresh monitoring run (the session restarts its runtime and
+// cycles) clears chart history.
 class DashboardModel final {
 public:
     DashboardModel() = default;
@@ -55,11 +59,22 @@ public:
     }
     [[nodiscard]] const TargetPingHistory* find_ping_history(std::string_view target_id) const noexcept;
 
+    // Per-target chart color overrides (0xRRGGBB), copied from GUI settings.
+    // Affects existing histories immediately and future histories as they appear.
+    void set_chart_colors(std::map<std::string, std::uint32_t, std::less<>> colors);
+    // Hides or shows a chart series without discarding its samples. Visibility
+    // is retained across snapshots and monitoring runs until changed again.
+    bool toggle_series_visibility(std::string_view target_id);
+    void set_series_visible(std::string_view target_id, bool visible);
+    [[nodiscard]] bool series_visible(std::string_view target_id) const noexcept;
+
 private:
     MonitoringSnapshot snapshot_;
     bool has_snapshot_ = false;
     std::uint64_t last_sequence_ = 0;
     std::vector<TargetPingHistory> histories_;
     std::map<std::string, std::uint64_t, std::less<>> attempts_seen_;
+    std::map<std::string, std::uint32_t, std::less<>> chart_colors_;
+    std::map<std::string, bool, std::less<>> series_visibility_;
 };
 }
