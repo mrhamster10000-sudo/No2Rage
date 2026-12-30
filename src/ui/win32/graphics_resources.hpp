@@ -19,6 +19,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace mnm::ui::win32 {
 // Owns the Direct2D/DirectWrite factories, the optional WIC factory used for
@@ -54,10 +55,14 @@ public:
     // flag bundle is available. The bitmap is owned by GraphicsResources and
     // released with the device resources.
     [[nodiscard]] ID2D1Bitmap* flag_bitmap(std::string_view code) noexcept;
+    // Approved No2Rage primary logo bitmap, cached with the device resources.
+    [[nodiscard]] ID2D1Bitmap* brand_logo_bitmap() noexcept;
 
 private:
     HRESULT create_render_target(HWND window, UINT pixel_width, UINT pixel_height, UINT dpi) noexcept;
     void load_flag_pack() noexcept;
+    void load_brand_logo_png() noexcept;
+    ID2D1Bitmap* decode_png(std::span<const std::uint8_t> png) noexcept;
     ID2D1Bitmap* decode_flag(std::span<const std::uint8_t> png) noexcept;
 
     ID2D1Factory* d2d_factory_ = nullptr;
@@ -69,5 +74,7 @@ private:
     UINT target_pixel_height_ = 0;
     std::optional<FlagPack> flag_pack_;
     std::map<std::string, ID2D1Bitmap*, std::less<>> flag_cache_;
+    std::vector<std::uint8_t> brand_logo_png_;
+    ID2D1Bitmap* brand_logo_bitmap_ = nullptr;
 };
 }  // namespace mnm::ui::win32

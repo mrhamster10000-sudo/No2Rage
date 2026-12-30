@@ -69,6 +69,7 @@ public:
 class SystemAlertSoundNotifier final : public AlertSoundNotifier {
 public:
     bool notify(const AlertEvent& event) override;
+    bool play() noexcept;
 };
 
 class StreamAlertVisualNotifier final : public AlertVisualNotifier {
@@ -98,7 +99,13 @@ public:
     std::vector<AlertEvent> process(const CycleEvent& event, const MonitoringStatistics& statistics);
     // Clears per-session offline, cooldown and failure/emitted counters.
     void reset();
-    [[nodiscard]] AlertConfig config() const { return config_; }
+    // Forgets one target's offline and cooldown state without changing counters
+    // or already emitted alert history. Waits for in-progress notification
+    // dispatch so alerts accepted before the call finish before it returns.
+    void forget_target(std::string_view target_id);
+    // Updates notification/rule preferences without discarding session state.
+    void set_config(AlertConfig config);
+    [[nodiscard]] AlertConfig config() const;
     [[nodiscard]] std::uint64_t notification_failure_count() const noexcept {
         return notification_failures_.load(std::memory_order_relaxed);
     }

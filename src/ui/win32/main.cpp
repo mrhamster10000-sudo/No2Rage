@@ -6,11 +6,13 @@
 #include <shellapi.h>
 
 #include <filesystem>
+#include <optional>
 #include <string>
 
 namespace {
 bool parse_dns_operation_arguments(PWSTR command_line, std::filesystem::path& request,
-                                   std::filesystem::path& response) {
+                                   std::filesystem::path& response,
+                                   std::optional<mnm::DnsOperationIdentity>& identity) {
     if (!command_line) return false;
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(command_line, &argc);
@@ -18,10 +20,25 @@ bool parse_dns_operation_arguments(PWSTR command_line, std::filesystem::path& re
     bool found = false;
     // wWinMain's command line excludes the executable name, so the marker can
     // be argv[0]; scan from zero to support both forms.
-    for (int i = 0; i + 2 < argc; ++i) {
+    for (int i = 0; i + 3 < argc; ++i) {
         if (std::wstring(argv[i]) == L"--dns-operation") {
             request = std::filesystem::path(argv[i + 1]);
             response = std::filesystem::path(argv[i + 2]);
+            const std::wstring wide_token(argv[i + 3]);
+            std::string token;
+            token.reserve(wide_token.size());
+            bool ascii = true;
+            for (const wchar_t character : wide_token) {
+                if (character > 0x7f) {
+                    ascii = false;
+                    break;
+                }
+                token.push_back(static_cast<char>(character));
+            }
+            mnm::DnsOperationIdentity parsed_identity;
+            if (ascii && mnm::parse_dns_operation_identity(token, parsed_identity)) {
+                identity = parsed_identity;
+            }
             found = !request.empty() && !response.empty();
             break;
         }
@@ -39,10 +56,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int show_
     // consent is granted.
     std::filesystem::path dns_request;
     std::filesystem::path dns_response;
-    if (parse_dns_operation_arguments(command_line, dns_request, dns_response)) {
+    std::optional<mnm::DnsOperationIdentity> dns_identity;
+    if (parse_dns_operation_arguments(command_line, dns_request, dns_response, dns_identity)) {
         std::string error;
-        const bool wrote_response =
-            mnm::run_elevated_dns_operation(dns_request, dns_response, &error);
+        const bool wrote_response = mnm::run_elevated_dns_operation(
+            dns_request, dns_response, &error,
+            dns_identity ? &*dns_identity : nullptr);
         (void)error;
         return wrote_response ? 0 : 2;
     }
@@ -63,7 +82,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int show_
         if (window.create(instance, show_command, error)) {
             exit_code = window.run_message_loop();
         } else {
-            MessageBoxW(nullptr, error.c_str(), L"MOBIN Network Monitor", MB_OK | MB_ICONERROR);
+            MessageBoxW(nullptr, error.c_str(), L"No2Rage", MB_OK | MB_ICONERROR);
         }
     }
 

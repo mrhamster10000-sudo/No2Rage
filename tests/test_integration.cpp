@@ -348,9 +348,9 @@ void test_cli_analyze_usage_and_empty_history() {
                  "Invalid analysis period");
     expect_usage({"--analyze", "--period", "8761", "--db", missing.string()},
                  "Invalid analysis period");
-    expect_usage({"--analyze", "--period"}, "Usage: mnm_app --analyze");
-    expect_usage({"--analyze", "--db"}, "Usage: mnm_app --analyze");
-    expect_usage({"--analyze", "--db", ""}, "Usage: mnm_app --analyze");
+    expect_usage({"--analyze", "--period"}, "Usage: No2Rage-cli --analyze");
+    expect_usage({"--analyze", "--db"}, "Usage: No2Rage-cli --analyze");
+    expect_usage({"--analyze", "--db", ""}, "Usage: No2Rage-cli --analyze");
     expect_usage({"--analyze", "--bogus"}, "Unknown option for --analyze");
     expect_usage({"--analyze", "extra"}, "Unknown option for --analyze");
     check(!fs::exists(missing), "analyze usage errors created a database");
@@ -1147,10 +1147,10 @@ void test_cli_monitor_duplicate_and_errors() {
     expect_usage_error({"--monitor", "--interval", "abc", "--db", error_db}, "Invalid interval");
     expect_usage_error({"--monitor", "--interval", "-5", "--db", error_db}, "Invalid interval");
     expect_usage_error({"--monitor", "--interval", "--db", error_db}, "Invalid interval");
-    expect_usage_error({"--monitor", "--interval"}, "Usage: mnm_app --monitor");
+    expect_usage_error({"--monitor", "--interval"}, "Usage: No2Rage-cli --monitor");
     expect_usage_error({"--monitor", "--bogus", "--db", error_db}, "Unknown option");
-    expect_usage_error({"--monitor", "--db"}, "Usage: mnm_app --monitor");
-    expect_usage_error({"--monitor", "--db", ""}, "Usage: mnm_app --monitor");
+    expect_usage_error({"--monitor", "--db"}, "Usage: No2Rage-cli --monitor");
+    expect_usage_error({"--monitor", "--db", ""}, "Usage: No2Rage-cli --monitor");
     expect_usage_error({"--monitor", "--alert-timeouts", "abc", "--db", error_db},
                        "Invalid alert timeout threshold");
     expect_usage_error({"--monitor", "--alert-timeouts", "-1", "--db", error_db},
@@ -1169,8 +1169,8 @@ void test_cli_monitor_duplicate_and_errors() {
                        "Invalid alert sound setting");
     expect_usage_error({"--monitor", "--alert-visual", "maybe", "--db", error_db},
                        "Invalid alert visual setting");
-    expect_usage_error({"--monitor", "--alert-cooldown"}, "Usage: mnm_app --monitor");
-    expect_usage_error({"--monitor", "--alert-sound"}, "Usage: mnm_app --monitor");
+    expect_usage_error({"--monitor", "--alert-cooldown"}, "Usage: No2Rage-cli --monitor");
+    expect_usage_error({"--monitor", "--alert-sound"}, "Usage: No2Rage-cli --monitor");
     check(!fs::exists(error_db), "usage errors must not create a database");
 
     {

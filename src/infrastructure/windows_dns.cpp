@@ -92,6 +92,43 @@ bool has_embedded_null(std::wstring_view text) noexcept {
     return text.find(L'\0') != std::wstring_view::npos;
 }
 
+void append_fixed_hex(std::uint64_t value, int digits, std::string& out) {
+    constexpr char kDigits[] = "0123456789abcdef";
+    for (int shift = (digits - 1) * 4; shift >= 0; shift -= 4) {
+        out.push_back(kDigits[(value >> shift) & 0x0fu]);
+    }
+}
+
+bool parse_fixed_hex(std::string_view text, std::size_t offset, std::size_t length,
+                     std::uint64_t& value) noexcept {
+    if (offset > text.size() || text.size() - offset < length) return false;
+    value = 0;
+    for (std::size_t i = 0; i < length; ++i) {
+        const char c = text[offset + i];
+        std::uint64_t nibble = 0;
+        if (c >= '0' && c <= '9') {
+            nibble = static_cast<std::uint64_t>(c - '0');
+        } else if (c >= 'a' && c <= 'f') {
+            nibble = static_cast<std::uint64_t>(c - 'a' + 10);
+        } else if (c >= 'A' && c <= 'F') {
+            nibble = static_cast<std::uint64_t>(c - 'A' + 10);
+        } else {
+            return false;
+        }
+        value = (value << 4) | nibble;
+    }
+    return true;
+}
+
+bool file_identity_from_handle(HANDLE handle, DnsOperationFileIdentity& identity) noexcept {
+    BY_HANDLE_FILE_INFORMATION information{};
+    if (!GetFileInformationByHandle(handle, &information)) return false;
+    identity.volume_serial = information.dwVolumeSerialNumber;
+    identity.file_index = (static_cast<std::uint64_t>(information.nFileIndexHigh) << 32) |
+                          static_cast<std::uint64_t>(information.nFileIndexLow);
+    return true;
+}
+
 bool same_windows_text_case_insensitive(std::wstring_view left, std::wstring_view right) {
     if (left.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
         right.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
@@ -659,9 +696,16 @@ private:
     SECURITY_ATTRIBUTES attributes_{};
 };
 
+// Creates a new operation file without overwriting. When `retained_handle` is
+// supplied the open write handle (share mode FILE_SHARE_READ only) is returned
+// to the caller instead of being closed: no other writer or delete can then
+// replace the request while UAC consent is pending, while the elevated helper
+// can still open it for reading with FILE_SHARE_READ | FILE_SHARE_WRITE.
 bool write_new_operation_file(const std::filesystem::path& path, std::string_view text,
                               const std::wstring& additional_user_sid, std::string& error,
-                              bool inherit_security_when_owner_unknown = false) {
+                              bool inherit_security_when_owner_unknown = false,
+                              ScopedHandle* retained_handle = nullptr,
+                              DnsOperationFileIdentity* file_identity = nullptr) {
     if (text.size() > max_operation_file_bytes) {
         error = "The DNS operation file would exceed 64 KiB.";
         return false;
@@ -707,6 +751,12 @@ bool write_new_operation_file(const std::filesystem::path& path, std::string_vie
         discard();
         return false;
     }
+    DnsOperationFileIdentity identity{};
+    if ((retained_handle || file_identity) && !file_identity_from_handle(handle.get(), identity)) {
+        error = windows_api_error("Could not identify the DNS operation file", GetLastError());
+        discard();
+        return false;
+    }
     std::size_t offset = 0;
     while (offset < text.size()) {
         const DWORD chunk = static_cast<DWORD>(
@@ -725,7 +775,12 @@ bool write_new_operation_file(const std::filesystem::path& path, std::string_vie
         discard();
         return false;
     }
-    handle.reset();
+    if (file_identity) *file_identity = identity;
+    if (retained_handle) {
+        retained_handle->reset(handle.release());
+    } else {
+        handle.reset();
+    }
     error.clear();
     return true;
 }
@@ -733,8 +788,8 @@ bool write_new_operation_file(const std::filesystem::path& path, std::string_vie
 bool get_handle_owner_sid_text(HANDLE handle, std::wstring& text) {
     PSID owner = nullptr;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
-    const DWORD code = GetSecurityInfo(handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, nullptr,
-                                       &owner, nullptr, nullptr, &descriptor);
+    const DWORD code = GetSecurityInfo(handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner,
+                                       nullptr, nullptr, nullptr, &descriptor);
     if (code != ERROR_SUCCESS || !owner) {
         if (descriptor) LocalFree(descriptor);
         return false;
@@ -747,10 +802,16 @@ bool get_handle_owner_sid_text(HANDLE handle, std::wstring& text) {
     return converted;
 }
 
+// Opens an operation file for reading. FILE_SHARE_WRITE is required so the
+// elevated helper can read a request while the non-elevated caller still holds
+// its share-restricted (FILE_SHARE_READ) write handle across the UAC wait.
+// FILE_SHARE_DELETE is deliberately omitted so the file cannot be replaced
+// while it is being read. Optionally returns the opened file's identity.
 bool read_safe_operation_file(const std::filesystem::path& path, std::string& contents,
-                              std::wstring* owner_sid, std::string& error) {
-    ScopedHandle handle(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                                    OPEN_EXISTING,
+                              std::wstring* owner_sid, std::string& error,
+                              DnsOperationFileIdentity* identity = nullptr) {
+    ScopedHandle handle(CreateFileW(path.c_str(), GENERIC_READ,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
                                     FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN,
                                     nullptr));
     if (!handle.valid()) {
@@ -780,6 +841,103 @@ bool read_safe_operation_file(const std::filesystem::path& path, std::string& co
     if (owner_sid) {
         owner_sid->clear();
         (void)get_handle_owner_sid_text(handle.get(), *owner_sid);
+    }
+    if (identity) {
+        if (!file_identity_from_handle(handle.get(), *identity)) {
+            error = windows_api_error("Could not identify the DNS operation file", GetLastError());
+            return false;
+        }
+    }
+    error.clear();
+    return true;
+}
+
+// Non-elevated caller side: opens the operation directory with sharing that
+// allows the helper to read/list it but denies rename or delete of the
+// directory while the UAC consent prompt and helper are pending.
+bool open_operation_directory_guard(const std::filesystem::path& operation_directory,
+                                    ScopedHandle& guard, DnsOperationFileIdentity& identity,
+                                    std::string& error) {
+    std::filesystem::path canonical_directory_path;
+    if (!canonical_directory(operation_directory, canonical_directory_path, error)) return false;
+    ScopedHandle handle(CreateFileW(
+        operation_directory.c_str(),
+        FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    if (!handle.valid()) {
+        error = windows_api_error("Could not open the DNS operations directory",
+                                  GetLastError());
+        return false;
+    }
+    FILE_ATTRIBUTE_TAG_INFO tag_info{};
+    if (!GetFileInformationByHandleEx(handle.get(), FileAttributeTagInfo, &tag_info,
+                                      sizeof(tag_info))) {
+        error = windows_api_error("Could not inspect the DNS operations directory",
+                                  GetLastError());
+        return false;
+    }
+    if ((tag_info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+        (tag_info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        error = "The DNS operations directory must be a regular, non-reparse directory.";
+        return false;
+    }
+    std::filesystem::path final_path;
+    if (!get_final_handle_path(handle.get(), final_path, error)) return false;
+    if (!windows_paths_equal(final_path, canonical_directory_path)) {
+        error = "The DNS operations directory changed while it was being opened.";
+        return false;
+    }
+    if (!file_identity_from_handle(handle.get(), identity)) {
+        error = windows_api_error("Could not identify the DNS operations directory",
+                                  GetLastError());
+        return false;
+    }
+    guard.reset(handle.release());
+    error.clear();
+    return true;
+}
+
+// Elevated helper side: opens the request's parent directory and proves it is
+// the same directory whose handle the caller kept open during UAC consent.
+bool verify_operation_directory_identity(const std::filesystem::path& canonical_parent,
+                                         const DnsOperationFileIdentity& expected,
+                                         std::string& error) {
+    ScopedHandle directory(CreateFileW(
+        canonical_parent.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    if (!directory.valid()) {
+        error = windows_api_error("Could not open the DNS operation directory for verification",
+                                  GetLastError());
+        return false;
+    }
+    FILE_ATTRIBUTE_TAG_INFO tag_info{};
+    if (!GetFileInformationByHandleEx(directory.get(), FileAttributeTagInfo, &tag_info,
+                                      sizeof(tag_info))) {
+        error = windows_api_error("Could not inspect the DNS operation directory", GetLastError());
+        return false;
+    }
+    if ((tag_info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+        (tag_info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        error = "The DNS operation directory must be a regular, non-reparse directory.";
+        return false;
+    }
+    std::filesystem::path final_path;
+    if (!get_final_handle_path(directory.get(), final_path, error)) return false;
+    if (!windows_paths_equal(final_path, canonical_parent)) {
+        error = "The DNS operation directory path changed while the request was pending.";
+        return false;
+    }
+    DnsOperationFileIdentity actual{};
+    if (!file_identity_from_handle(directory.get(), actual)) {
+        error = windows_api_error("Could not identify the DNS operation directory",
+                                  GetLastError());
+        return false;
+    }
+    if (!(actual == expected)) {
+        error = "The DNS operation directory does not match the directory selected for this request.";
+        return false;
     }
     error.clear();
     return true;
@@ -811,7 +969,105 @@ std::filesystem::path current_module_path(std::string& error) {
     }
 }
 
-bool expected_operation_roots(std::vector<std::filesystem::path>& roots, std::string& error) {
+bool operation_filename_matches(const std::filesystem::path& path, std::string_view kind);
+
+// Different-account administrator elevation resolves the helper's own
+// LocalAppData to the administrator's profile, so the request's canonical
+// directory can legitimately be under the standard user's profile. Admit only
+// that exact application suffix, not any directory that merely ends in
+// data\dns-operations. The caller-held identity check still binds the request
+// to the specific file and directory handles.
+bool has_local_app_data_operation_suffix(const std::filesystem::path& canonical) {
+    const std::array<std::filesystem::path, 2> suffixes{
+        std::filesystem::path(L"AppData/Local/No2Rage/dns-operations"),
+        // Legacy exact suffix retained so pre-migration operations remain valid
+        // without admitting arbitrary directories.
+        std::filesystem::path(L"AppData/Local/MOBIN Network Monitor/data/dns-operations")};
+    for (const auto& suffix : suffixes) {
+        auto path_it = canonical.end();
+        auto suffix_it = suffix.end();
+        bool matched = true;
+        while (suffix_it != suffix.begin()) {
+            --suffix_it;
+            if (path_it == canonical.begin()) {
+                matched = false;
+                break;
+            }
+            --path_it;
+            if (!same_windows_text_case_insensitive(path_it->native(), suffix_it->native())) {
+                matched = false;
+                break;
+            }
+        }
+        if (!matched) continue;
+        // There must be at least one real profile component before AppData (for
+        // example ...\Users\<name> or a redirected profile location).
+        for (auto it = canonical.begin(); it != path_it; ++it) {
+            if (it->native().empty()) continue;
+            if (it == canonical.begin() && canonical.has_root_name()) continue;
+            if (it->native() == L"\\" || it->native() == L"/") continue;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool try_add_request_operation_root(const std::filesystem::path& request_path,
+                                   std::vector<std::filesystem::path>& roots) {
+    std::string error;
+    if (!valid_absolute_path_syntax(request_path, error) ||
+        !operation_filename_matches(request_path, "request-")) {
+        return false;
+    }
+    std::filesystem::path request_parent;
+    if (!canonical_directory(request_path.parent_path(), request_parent, error) ||
+        !path_components_safe(request_path, false, error)) {
+        return false;
+    }
+    std::string request_text;
+    std::wstring request_owner_sid;
+    if (!read_safe_operation_file(request_path, request_text, &request_owner_sid, error) ||
+        request_owner_sid.empty()) {
+        return false;
+    }
+    const std::optional<json::Value> root = json::parse(request_text);
+    if (!root || root->type != json::Value::Type::Object) return false;
+    const json::Value* operation_directory = root->find("operationDirectory");
+    if (!operation_directory || operation_directory->type != json::Value::Type::String) return false;
+    std::wstring wide_directory;
+    if (!utf8_to_wide(operation_directory->string, wide_directory)) return false;
+    const std::filesystem::path supplied(wide_directory);
+    if (!valid_absolute_path_syntax(supplied, error)) return false;
+    std::filesystem::path canonical_supplied;
+    if (!canonical_directory(supplied, canonical_supplied, error) ||
+        !windows_paths_equal(canonical_supplied, request_parent) ||
+        !path_components_safe(supplied, true, error)) {  // leaf is a directory
+        return false;
+    }
+    if (!has_local_app_data_operation_suffix(canonical_supplied)) return false;
+    ScopedHandle directory(CreateFileW(supplied.c_str(), READ_CONTROL,
+                                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                       OPEN_EXISTING,
+                                       FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                                       nullptr));
+    if (!directory.valid()) return false;
+    std::wstring directory_owner_sid;
+    if (!get_handle_owner_sid_text(directory.get(), directory_owner_sid) ||
+        directory_owner_sid.empty() || directory_owner_sid != request_owner_sid) {
+        return false;
+    }
+    for (const std::filesystem::path& existing : roots) {
+        std::error_code ec;
+        const std::filesystem::path canonical_existing =
+            std::filesystem::weakly_canonical(existing.lexically_normal(), ec);
+        if (!ec && windows_paths_equal(canonical_existing, canonical_supplied)) return true;
+    }
+    roots.push_back(canonical_supplied);
+    return true;
+}
+
+bool expected_operation_roots(std::vector<std::filesystem::path>& roots, std::string& error,
+                              const std::filesystem::path* request_path = nullptr) {
     const std::filesystem::path executable = current_module_path(error);
     if (executable.empty()) return false;
     PWSTR raw_local_app_data = nullptr;
@@ -830,7 +1086,9 @@ bool expected_operation_roots(std::vector<std::filesystem::path>& roots, std::st
     }
     roots.clear();
     roots.push_back(executable.parent_path() / L"data" / L"dns-operations");
+    roots.push_back(local_app_data / L"No2Rage" / L"dns-operations");
     roots.push_back(local_app_data / L"MOBIN Network Monitor" / L"data" / L"dns-operations");
+    if (request_path) (void)try_add_request_operation_root(*request_path, roots);
     error.clear();
     return true;
 }
@@ -921,6 +1179,8 @@ struct ElevatedRequest {
     Kind kind = Kind::ApplyDns;
     std::string adapter_guid;
     DnsServerConfig config;
+    std::filesystem::path operation_directory;
+    bool has_operation_directory = false;
 };
 
 bool parse_elevated_request(std::string_view text, ElevatedRequest& request, DWORD& error_code,
@@ -954,14 +1214,34 @@ bool parse_elevated_request(std::string_view text, ElevatedRequest& request, DWO
         error = "Invalid elevated DNS request: " + std::move(message);
         return false;
     };
+    if (const json::Value* operation_directory = root->find("operationDirectory")) {
+        if (operation_directory->type != json::Value::Type::String) {
+            return invalid("operationDirectory must be a string.");
+        }
+        std::wstring wide_directory;
+        std::string path_error;
+        if (!utf8_to_wide(operation_directory->string, wide_directory)) {
+            return invalid("operationDirectory is not valid UTF-8.");
+        }
+        const std::filesystem::path candidate(wide_directory);
+        if (!valid_absolute_path_syntax(candidate, path_error)) {
+            return invalid("operationDirectory is invalid: " + path_error);
+        }
+        request.operation_directory = candidate.lexically_normal();
+        request.has_operation_directory = true;
+    }
     if (operation->string == "flush_dns") {
         std::string shape_error;
-        if (!strict_json_object(*root, {"schemaVersion", "operation"},
+        if (!strict_json_object(*root, {"schemaVersion", "operation", "operationDirectory"},
                                 {"schemaVersion", "operation"}, shape_error)) {
             return invalid(shape_error);
         }
+        const std::filesystem::path parsed_directory = std::move(request.operation_directory);
+        const bool had_directory = request.has_operation_directory;
         request = ElevatedRequest{};
         request.kind = ElevatedRequest::Kind::FlushDns;
+        request.operation_directory = parsed_directory;
+        request.has_operation_directory = had_directory;
         error.clear();
         error_code = ERROR_SUCCESS;
         return true;
@@ -973,7 +1253,8 @@ bool parse_elevated_request(std::string_view text, ElevatedRequest& request, DWO
     if (!strict_json_object(*root,
                             {"schemaVersion", "operation", "adapterGuid", "protocol", "mode",
                              "servers"},
-                            {"schemaVersion", "operation", "adapterGuid", "protocol", "mode"},
+                            {"schemaVersion", "operation", "adapterGuid", "protocol", "mode", "servers",
+                             "operationDirectory"},
                             shape_error)) {
         return invalid(shape_error);
     }
@@ -1017,10 +1298,14 @@ bool parse_elevated_request(std::string_view text, ElevatedRequest& request, DWO
     if (!validate_dns_server_config(config, &validation_error)) return invalid(validation_error);
     const std::string canonical_guid = canonicalize_adapter_guid(guid->string);
     if (canonical_guid.empty()) return invalid("adapterGuid is invalid.");
+    const std::filesystem::path parsed_directory = std::move(request.operation_directory);
+    const bool had_directory = request.has_operation_directory;
     request = ElevatedRequest{};
     request.kind = ElevatedRequest::Kind::ApplyDns;
     request.adapter_guid = canonical_guid;
     request.config = std::move(config);
+    request.operation_directory = parsed_directory;
+    request.has_operation_directory = had_directory;
     error.clear();
     error_code = ERROR_SUCCESS;
     return true;
@@ -1233,7 +1518,8 @@ struct ElevatedLaunchResult {
 
 ElevatedLaunchResult launch_elevated_helper(const std::wstring& executable_path,
                                             const std::filesystem::path& request_path,
-                                            const std::filesystem::path& response_path) {
+                                            const std::filesystem::path& response_path,
+                                            const std::string& identity_token) {
     ElevatedLaunchResult result;
     if (executable_path.empty() || has_embedded_null(executable_path)) {
         result.error_code = ERROR_INVALID_PARAMETER;
@@ -1254,8 +1540,11 @@ ElevatedLaunchResult launch_elevated_helper(const std::wstring& executable_path,
         return result;
     }
 
+    // The identity token is fixed ASCII hex, so widening it is safe and it
+    // contains no characters that need command-line quoting.
     std::wstring parameters = L"--dns-operation \"" + request_path.wstring() + L"\" \"" +
-                              response_path.wstring() + L"\"";
+                              response_path.wstring() + L"\" \"" +
+                              std::wstring(identity_token.begin(), identity_token.end()) + L"\"";
     const std::filesystem::path operation_directory = request_path.parent_path();
     SHELLEXECUTEINFOW shell{};
     shell.cbSize = sizeof(shell);
@@ -1313,6 +1602,43 @@ bool output_mentions(std::string_view output, std::string_view needle) {
     return ascii_lower(output).find(ascii_lower(needle)) != std::string::npos;
 }
 }  // namespace
+
+std::string encode_dns_operation_identity(const DnsOperationIdentity& identity) {
+    // v1-<request volume serial:8><request file index:16>-<directory volume serial:8><directory file index:16>
+    std::string token;
+    token.reserve(52);
+    token += "v1-";
+    append_fixed_hex(identity.request.volume_serial, 8, token);
+    append_fixed_hex(identity.request.file_index, 16, token);
+    token.push_back('-');
+    append_fixed_hex(identity.directory.volume_serial, 8, token);
+    append_fixed_hex(identity.directory.file_index, 16, token);
+    return token;
+}
+
+bool parse_dns_operation_identity(std::string_view token, DnsOperationIdentity& identity) {
+    if (token.size() != 52 || token.substr(0, 3) != "v1-" || token[3 + 8 + 16] != '-') {
+        return false;
+    }
+    std::uint64_t request_volume = 0;
+    std::uint64_t request_index = 0;
+    std::uint64_t directory_volume = 0;
+    std::uint64_t directory_index = 0;
+    if (!parse_fixed_hex(token, 3, 8, request_volume) ||
+        !parse_fixed_hex(token, 3 + 8, 16, request_index) ||
+        !parse_fixed_hex(token, 3 + 8 + 16 + 1, 8, directory_volume) ||
+        !parse_fixed_hex(token, 3 + 8 + 16 + 1 + 8, 16, directory_index)) {
+        return false;
+    }
+    if (request_volume > 0xffffffffull || directory_volume > 0xffffffffull) return false;
+    DnsOperationIdentity parsed;
+    parsed.request.volume_serial = static_cast<std::uint32_t>(request_volume);
+    parsed.request.file_index = request_index;
+    parsed.directory.volume_serial = static_cast<std::uint32_t>(directory_volume);
+    parsed.directory.file_index = directory_index;
+    identity = parsed;
+    return true;
+}
 
 bool is_process_elevated() noexcept {
     ScopedHandle token;
@@ -1681,6 +2007,13 @@ DnsApiResult WindowsDnsElevationRunner::write_dns_elevated(
         result.error = std::move(operation_error);
         return result;
     }
+    ScopedHandle directory_guard;
+    DnsOperationFileIdentity directory_identity;
+    if (!open_operation_directory_guard(operation_directory, directory_guard, directory_identity,
+                                        operation_error)) {
+        result.error = "Could not secure the DNS operations directory: " + operation_error;
+        return result;
+    }
     std::filesystem::path request_path;
     std::filesystem::path response_path;
     if (!new_operation_paths(operation_directory, request_path, response_path, operation_error)) {
@@ -1690,6 +2023,10 @@ DnsApiResult WindowsDnsElevationRunner::write_dns_elevated(
     json::Value request = json::make_object();
     json::set(request, "schemaVersion", json::make_number(1));
     json::set(request, "operation", json::make_string("apply_dns"));
+    std::string operation_directory_utf8;
+    if (wide_to_utf8(operation_directory.wstring(), operation_directory_utf8)) {
+        json::set(request, "operationDirectory", json::make_string(operation_directory_utf8));
+    }
     json::set(request, "adapterGuid", json::make_string(guid));
     json::set(request, "protocol", json::make_number(static_cast<int>(config.protocol)));
     json::set(request, "mode",
@@ -1698,14 +2035,21 @@ DnsApiResult WindowsDnsElevationRunner::write_dns_elevated(
     for (const std::string& address : config.servers) servers.array.push_back(json::make_string(address));
     json::set(request, "servers", std::move(servers));
     const std::string request_text = json::stringify(request, 2) + "\n";
-    if (!write_new_operation_file(request_path, request_text, {}, operation_error)) {
+    ScopedHandle request_handle;
+    DnsOperationFileIdentity request_identity;
+    if (!write_new_operation_file(request_path, request_text, {}, operation_error, false,
+                                  &request_handle, &request_identity)) {
         result.error = "Could not create the elevated DNS request: " + operation_error;
         return result;
     }
-
+    // Keep both guards open across the UAC wait so same-user code cannot swap
+    // the request or rename the operation directory while consent is pending.
+    const DnsOperationIdentity operation_identity{request_identity, directory_identity};
+    const std::string identity_token = encode_dns_operation_identity(operation_identity);
     const ElevatedLaunchResult launched =
-        launch_elevated_helper(executable_path_, request_path, response_path);
+        launch_elevated_helper(executable_path_, request_path, response_path, identity_token);
     if (launched.cancelled) {
+        request_handle.reset();
         cleanup_operation_files(request_path, response_path);
         result.error_code = ERROR_CANCELLED;
         result.elevation_required = true;
@@ -1713,6 +2057,7 @@ DnsApiResult WindowsDnsElevationRunner::write_dns_elevated(
         return result;
     }
     if (launched.timed_out || launched.wait_failed) {
+        request_handle.reset();
         cleanup_operation_files(request_path, response_path);
         result.error_code = launched.error_code ? launched.error_code : ERROR_GEN_FAILURE;
         result.error = launched.error.empty()
@@ -1720,6 +2065,7 @@ DnsApiResult WindowsDnsElevationRunner::write_dns_elevated(
                             : launched.error;
         return result;
     }
+    request_handle.reset();
     std::string response_text;
     std::wstring unused_owner_sid;
     if (!read_safe_operation_file(response_path, response_text, &unused_owner_sid,
@@ -1760,6 +2106,13 @@ DnsFlushResult WindowsDnsElevationRunner::flush_dns_elevated() {
         result.error = std::move(operation_error);
         return result;
     }
+    ScopedHandle directory_guard;
+    DnsOperationFileIdentity directory_identity;
+    if (!open_operation_directory_guard(operation_directory, directory_guard, directory_identity,
+                                        operation_error)) {
+        result.error = "Could not secure the DNS operations directory: " + operation_error;
+        return result;
+    }
     std::filesystem::path request_path;
     std::filesystem::path response_path;
     if (!new_operation_paths(operation_directory, request_path, response_path, operation_error)) {
@@ -1769,15 +2122,24 @@ DnsFlushResult WindowsDnsElevationRunner::flush_dns_elevated() {
     json::Value request = json::make_object();
     json::set(request, "schemaVersion", json::make_number(1));
     json::set(request, "operation", json::make_string("flush_dns"));
+    std::string operation_directory_utf8;
+    if (wide_to_utf8(operation_directory.wstring(), operation_directory_utf8)) {
+        json::set(request, "operationDirectory", json::make_string(operation_directory_utf8));
+    }
     const std::string request_text = json::stringify(request, 2) + "\n";
-    if (!write_new_operation_file(request_path, request_text, {}, operation_error)) {
+    ScopedHandle request_handle;
+    DnsOperationFileIdentity request_identity;
+    if (!write_new_operation_file(request_path, request_text, {}, operation_error, false,
+                                  &request_handle, &request_identity)) {
         result.error = "Could not create the elevated DNS cache flush request: " + operation_error;
         return result;
     }
-
+    const DnsOperationIdentity operation_identity{request_identity, directory_identity};
+    const std::string identity_token = encode_dns_operation_identity(operation_identity);
     const ElevatedLaunchResult launched =
-        launch_elevated_helper(executable_path_, request_path, response_path);
+        launch_elevated_helper(executable_path_, request_path, response_path, identity_token);
     if (launched.cancelled) {
+        request_handle.reset();
         cleanup_operation_files(request_path, response_path);
         result.cancelled = true;
         result.elevation_required = true;
@@ -1786,6 +2148,7 @@ DnsFlushResult WindowsDnsElevationRunner::flush_dns_elevated() {
         return result;
     }
     if (launched.timed_out || launched.wait_failed) {
+        request_handle.reset();
         cleanup_operation_files(request_path, response_path);
         result.timed_out = launched.timed_out;
         result.exit_code = launched.exit_code_valid ? static_cast<int>(launched.exit_code) : -1;
@@ -1794,6 +2157,7 @@ DnsFlushResult WindowsDnsElevationRunner::flush_dns_elevated() {
                             : launched.error;
         return result;
     }
+    request_handle.reset();
     std::string response_text;
     std::wstring unused_owner_sid;
     if (!read_safe_operation_file(response_path, response_text, &unused_owner_sid,
@@ -1826,11 +2190,12 @@ DnsFlushResult WindowsDnsElevationRunner::flush_dns_elevated() {
 }
 
 bool run_elevated_dns_operation(const std::filesystem::path& request_path,
-                                const std::filesystem::path& response_path, std::string* error) {
+                                const std::filesystem::path& response_path, std::string* error,
+                                const DnsOperationIdentity* identity) {
     set_error(error, {});
     std::vector<std::filesystem::path> roots;
     std::string validation_error;
-    if (!expected_operation_roots(roots, validation_error)) {
+    if (!expected_operation_roots(roots, validation_error, &request_path)) {
         set_error(error, std::move(validation_error));
         return false;
     }
@@ -1869,15 +2234,44 @@ bool run_elevated_dns_operation(const std::filesystem::path& request_path,
                             ERROR_INVALID_PARAMETER);
     }
     std::string request_text;
+    DnsOperationFileIdentity observed_request_identity;
     if (!read_safe_operation_file(validated_request, request_text, &request_owner_sid,
-                                  validation_error)) {
+                                  validation_error, &observed_request_identity)) {
         return send_failure("Could not read the elevated DNS request: " + validation_error,
                             ERROR_INVALID_PARAMETER);
+    }
+    if (!identity) {
+        return send_failure("The elevated DNS operation is missing a valid request identity.",
+                            ERROR_INVALID_PARAMETER);
+    }
+    // Bind this elevated action to the exact file and directory the non-elevated
+    // caller created and kept locked during the UAC consent prompt. A file or
+    // directory swapped while consent was pending has a different identity.
+    if (!(observed_request_identity == identity->request)) {
+        return send_failure(
+            "The elevated DNS request file does not match the request that was approved.",
+            ERROR_ACCESS_DENIED);
+    }
+    if (!verify_operation_directory_identity(canonical_parent, identity->directory,
+                                             validation_error)) {
+        return send_failure("The elevated DNS operation directory could not be verified: " +
+                                validation_error,
+                            ERROR_ACCESS_DENIED);
     }
     ElevatedRequest request;
     DWORD request_error_code = ERROR_SUCCESS;
     if (!parse_elevated_request(request_text, request, request_error_code, validation_error)) {
         return send_failure(validation_error, request_error_code);
+    }
+    if (request.has_operation_directory) {
+        std::filesystem::path canonical_request_directory;
+        std::string directory_error;
+        if (!canonical_directory(request.operation_directory, canonical_request_directory,
+                                 directory_error) ||
+            !windows_paths_equal(canonical_request_directory, canonical_parent)) {
+            return send_failure("The elevated DNS operation directory does not match the request path.",
+                                ERROR_INVALID_PARAMETER);
+        }
     }
     if (!is_process_elevated()) {
         return send_failure("The DNS operation helper must be elevated.", ERROR_ACCESS_DENIED);

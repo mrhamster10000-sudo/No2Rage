@@ -78,6 +78,10 @@ public:
     // Returns active findings plus findings that became Cleared in the latest
     // processed cycle, ordered deterministically.
     [[nodiscard]] virtual std::vector<DiagnosticFinding> findings() const;
+    // Forgets active/latest-cleared findings and failure counts for one target.
+    // Unrelated targets and network-wide findings are retained. Custom engines
+    // that own separate state should override this hook.
+    virtual void forget_target(std::string_view target_id);
     virtual void reset();
     [[nodiscard]] DiagnosticConfig config() const { return config_; }
 

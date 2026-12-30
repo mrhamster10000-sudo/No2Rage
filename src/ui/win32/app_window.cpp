@@ -7,6 +7,7 @@
 #include "mnm/app/gui_settings.hpp"
 #include "mnm/infrastructure/winhttp_client.hpp"
 #include "mnm/infrastructure/windows_dns.hpp"
+#include "mnm/infrastructure/windows_dns_query.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -14,16 +15,19 @@
 #include <cwchar>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iterator>
+#include <locale>
+#include <sstream>
 #include <string_view>
 #include <system_error>
 #include <vector>
 
 namespace mnm::ui::win32 {
 namespace {
-constexpr wchar_t kWindowClassName[] = L"MobinNetworkMonitorGuiWindow";
-constexpr wchar_t kWindowTitle[] = L"MOBIN Network Monitor";
-constexpr wchar_t kErrorTitle[] = L"MOBIN Network Monitor";
+constexpr wchar_t kWindowClassName[] = L"No2RageGuiWindow";
+constexpr wchar_t kWindowTitle[] = L"No2Rage";
+constexpr wchar_t kErrorTitle[] = L"No2Rage";
 constexpr UINT kDefaultClientWidthDip = 1320;
 constexpr UINT kDefaultClientHeightDip = 640;
 constexpr UINT kMinimumWidthDip = 1040;
@@ -36,6 +40,7 @@ constexpr UINT kMessageHistoryQuality = WM_APP + 4;
 constexpr UINT kMessageHostOperation = WM_APP + 5;
 constexpr UINT kMessageConnectionInfo = WM_APP + 6;
 constexpr UINT kMessageDns = WM_APP + 7;
+constexpr UINT kMessageDnsBenchmark = WM_APP + 8;
 constexpr UINT_PTR kAnimationTimerId = 1;
 constexpr UINT kAnimationIntervalMs = 16;
 
@@ -141,6 +146,39 @@ std::wstring dns_config_summary(const DnsCurrentConfigUi& config) {
     return text;
 }
 
+const wchar_t* connection_status_label(ConnectionStatus status) noexcept {
+    switch (status) {
+    case ConnectionStatus::Pending: return L"Pending";
+    case ConnectionStatus::Online: return L"Online";
+    case ConnectionStatus::Offline: return L"Offline";
+    }
+    return L"Pending";
+}
+
+std::wstring notification_target_label(const Target& target) {
+    if (target.display_name.empty() || target.display_name == target.ipv4) return widen_utf8(target.ipv4);
+    return widen_utf8(target.display_name) + L" \u00B7 " + widen_utf8(target.ipv4);
+}
+
+std::wstring notification_metric(double value) {
+    std::wostringstream out;
+    out.imbue(std::locale::classic());
+    out << std::fixed << std::setprecision(1) << value;
+    return out.str();
+}
+
+GuiNotificationPreference& notification_preference_at(GuiNotificationPreferences& preferences,
+                                                      std::size_t index) {
+    switch (index) {
+    case 0: return preferences.session;
+    case 1: return preferences.target_up_down;
+    case 2: return preferences.packet_loss;
+    case 3: return preferences.jitter;
+    case 4: return preferences.diagnostics;
+    default: return preferences.session;
+    }
+}
+
 bool parse_milliseconds(const std::wstring& text, std::chrono::milliseconds& out) {
     if (text.empty() || text.size() > 9) return false;
     std::uint64_t value = 0;
@@ -188,6 +226,7 @@ UINT client_dpi(HWND window) noexcept {
 }
 
 AppWindow::~AppWindow() {
+    if (dns_benchmark_session_) dns_benchmark_session_->cancel();
     if (history_controller_) {
         history_controller_->cancel_all();
         history_controller_->stop();
@@ -204,6 +243,12 @@ AppWindow::~AppWindow() {
     if (dns_controller_) {
         dns_controller_->stop();
         dns_controller_.reset();
+    }
+    // The session cancels pending direct sockets/echo handles and joins every
+    // worker, so no progress callback can access this window after destruction.
+    if (dns_benchmark_session_) {
+        dns_benchmark_session_->stop();
+        dns_benchmark_session_.reset();
     }
     if (host_) {
         host_->request_shutdown();
@@ -237,6 +282,12 @@ bool AppWindow::create(HINSTANCE instance, int show_command, std::wstring& error
     window_class.style = CS_HREDRAW | CS_VREDRAW;
     window_class.lpfnWndProc = &AppWindow::window_proc;
     window_class.hInstance = instance_;
+    window_class.hIcon = static_cast<HICON>(LoadImageW(
+        instance_, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, GetSystemMetrics(SM_CXICON),
+        GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR | LR_SHARED));
+    window_class.hIconSm = static_cast<HICON>(LoadImageW(
+        instance_, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
+        GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR | LR_SHARED));
     window_class.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     window_class.hbrBackground = nullptr;
     window_class.lpszClassName = kWindowClassName;
@@ -283,6 +334,16 @@ bool AppWindow::create(HINSTANCE instance, int show_command, std::wstring& error
         graphics_.release();
         return false;
     }
+    if (const HICON big_icon = static_cast<HICON>(LoadImageW(
+            instance_, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, GetSystemMetrics(SM_CXICON),
+            GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR | LR_SHARED))) {
+        SendMessageW(hwnd_, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(big_icon));
+    }
+    if (const HICON small_icon = static_cast<HICON>(LoadImageW(
+            instance_, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR | LR_SHARED))) {
+        SendMessageW(hwnd_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(small_icon));
+    }
 
     dpi_ = client_dpi(hwnd_);
     ui_state_.host_ready = false;
@@ -295,7 +356,8 @@ bool AppWindow::create(HINSTANCE instance, int show_command, std::wstring& error
 
     BOOL system_animations = TRUE;
     if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &system_animations, 0)) {
-        animations_enabled_ = system_animations != FALSE;
+        system_animations_enabled_ = system_animations != FALSE;
+        animations_enabled_ = system_animations_enabled_;
     }
     if (!animations_enabled_) {
         ui_state_.view_fade = 1.0f;
@@ -304,12 +366,19 @@ bool AppWindow::create(HINSTANCE instance, int show_command, std::wstring& error
         ui_state_.hover_blend = 1.0f;
     }
 
-    // Standalone layout: always store data beside the executable, independent
-    // of the working directory and without any marker file. If that location
-    // is not writable, use LocalAppData and tell the user explicitly.
+    // Standalone layout: normally store data beside the executable. A per-machine
+    // installer marker intentionally overrides that and forces all user data under
+    // LocalAppData\No2Rage. Otherwise, if the beside-executable location is not
+    // writable, use LocalAppData and tell the user explicitly.
     const std::filesystem::path exe_dir = executable_directory();
     const GuiDataDirectory data_directory =
         resolve_standalone_gui_data_directory(exe_dir, local_app_data_directory());
+    if (data_directory.migration_failed) {
+        // Never initialize an empty database in place of existing legacy
+        // history when the migration could not be completed.
+        error = widen_utf8(data_directory.migration_message);
+        return false;
+    }
     const std::filesystem::path& data_dir = data_directory.path;
     database_path_ = data_dir / L"mnm.db";
     settings_path_ = data_dir / L"gui-settings.cfg";
@@ -326,7 +395,7 @@ bool AppWindow::create(HINSTANCE instance, int show_command, std::wstring& error
         settings_state_.message_error = true;
         settings_state_.file_notice = "Existing settings file is invalid and will not be overwritten until you click Save Settings.";
     } else if (loaded_settings.legacy_version) {
-        settings_state_.file_notice = "Loaded version 1 settings with the default dark theme. Save Settings writes version 2.";
+        settings_state_.file_notice = "Loaded version 1 settings with the default dark theme. Save Settings writes version 4.";
     } else if (loaded_settings.exists) {
         settings_state_.file_notice = "Loaded from data/gui-settings.cfg.";
     } else {
@@ -339,14 +408,14 @@ bool AppWindow::create(HINSTANCE instance, int show_command, std::wstring& error
                 "Safe defaults loaded, but the settings file could not be created: " + initial_save_error;
         }
     }
-    if (data_directory.fallback_used) {
+    if (data_directory.fallback_used && !data_directory.installer_layout) {
         settings_state_.file_warning = true;
         if (!settings_state_.file_notice.empty()) {
             settings_state_.file_notice += " ";
         }
         settings_state_.file_notice = data_directory.warning + " " + settings_state_.file_notice;
         ui_state_.host_message = data_directory.warning;
-        SetWindowTextW(hwnd_, L"MOBIN Network Monitor (Fallback data folder)");
+        SetWindowTextW(hwnd_, L"No2Rage (Fallback data folder)");
         MessageBoxW(hwnd_, widen_utf8(data_directory.warning).c_str(), kErrorTitle,
                     MB_OK | MB_ICONWARNING);
     }
@@ -480,6 +549,8 @@ LRESULT AppWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam) {
             hot_control_ = DashboardControl::None;
             pressed_control_ = DashboardControl::None;
             pressed_index_ = 0;
+            ui_state_.hot_control_index = 0;
+            ui_state_.pressed_control_index = 0;
             InvalidateRect(hwnd_, nullptr, FALSE);
         }
         return 0;
@@ -489,10 +560,33 @@ LRESULT AppWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_LBUTTONUP:
         on_left_button_up(lparam);
         return 0;
+    case WM_MOUSEWHEEL:
+        if (history_quality_.view == DashboardViewMode::Dns &&
+            !ui_state_.dns.confirmation.active && !ui_state_.dns.form.open) {
+            POINT point{static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam))};
+            ScreenToClient(hwnd_, &point);
+            const float dpi = static_cast<float>(dpi_ == 0 ? kFallbackDpi : dpi_);
+            const float x_dip = static_cast<float>(point.x) * 96.0f / dpi;
+            const float y_dip = static_cast<float>(point.y) * 96.0f / dpi;
+            const long wheel_delta = static_cast<short>(HIWORD(wparam));
+            if (ui_state_.dns.benchmark.open) {
+                if (dns_benchmark_point_in_scroll_area(x_dip, y_dip)) {
+                    scroll_dns_benchmark(wheel_delta);
+                }
+            } else if (dns_catalog_point_in_scroll_area(x_dip, y_dip)) {
+                scroll_dns_catalog(wheel_delta);
+            }
+        }
+        return 0;
     case WM_CAPTURECHANGED:
+        ui_state_.dns.catalog_scrollbar_dragging = false;
+        ui_state_.dns.catalog_scrollbar_drag_offset = 0.0f;
+        ui_state_.dns.benchmark.result_scrollbar_dragging = false;
+        ui_state_.dns.benchmark.result_scrollbar_drag_offset = 0.0f;
         if (pressed_control_ != DashboardControl::None) {
             pressed_control_ = DashboardControl::None;
             pressed_index_ = 0;
+            ui_state_.pressed_control_index = 0;
             InvalidateRect(hwnd_, nullptr, FALSE);
         }
         return 0;
@@ -529,13 +623,19 @@ LRESULT AppWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam) {
     case kMessageDns:
         on_dns_message();
         return 0;
+    case kMessageDnsBenchmark:
+        on_dns_benchmark_message();
+        return 0;
     case WM_CLOSE:
         if (closing_) return 0;
+        cancel_dns_benchmark();
         closing_ = true;
         ui_state_.closing = true;
         hot_control_ = DashboardControl::None;
         pressed_control_ = DashboardControl::None;
         pressed_index_ = 0;
+        ui_state_.hot_control_index = 0;
+        ui_state_.pressed_control_index = 0;
         focused_control_ = DashboardControl::None;
         focused_index_ = 0;
         stop_animation_timer();
@@ -552,6 +652,7 @@ LRESULT AppWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     case WM_DESTROY:
         stop_animation_timer();
+        if (dns_benchmark_session_) dns_benchmark_session_->cancel();
         if (GetCapture() == hwnd_) ReleaseCapture();
         graphics_.release_device_resources();
         if (host_) host_->request_shutdown();
@@ -632,12 +733,22 @@ void AppWindow::on_snapshot_message() {
     if (update.snapshot) {
         if (model_.apply(*update.snapshot)) changed = true;
         if (alerts_model_.apply_snapshot(*update.snapshot)) changed = true;
+        const std::size_t notification_count = ui_state_.notifications.size();
+        record_snapshot_notifications(*update.snapshot);
+        record_diagnostic_notifications();
+        if (ui_state_.notifications.size() != notification_count) changed = true;
     }
     const auto now = std::chrono::system_clock::now();
     for (const auto& notice : update.alerts) {
         // The sound channel is enforced by AlertEngine; the visual channel is
         // the Live alert feed owned by this window.
-        if (!applied_settings_.visual_enabled) continue;
+        GuiNotificationCategory category = GuiNotificationCategory::TargetUpDown;
+        if (notice.alert.type == AlertType::PacketLoss) {
+            category = GuiNotificationCategory::PacketLoss;
+        } else if (notice.alert.type == AlertType::AverageJitter) {
+            category = GuiNotificationCategory::Jitter;
+        }
+        if (!should_display_notification(category)) continue;
         if (alerts_model_.record_alert(notice, now)) changed = true;
     }
     if (alerts_model_.add_dropped_alerts(update.dropped_alerts)) changed = true;
@@ -684,6 +795,13 @@ void AppWindow::on_snapshot_message() {
 void AppWindow::on_host_status_message() {
     if (!host_) return;
     const MonitoringHostStatus status = host_->status();
+    if (status.error && !status.message.empty() && ui_state_.host_message != status.message) {
+        push_notification(NotificationKind::Monitoring,
+                          status.phase == HostPhase::Error ? NotificationSeverity::Critical
+                                                            : NotificationSeverity::Warning,
+                          L"Monitoring service",
+                          widen_utf8(status.message));
+    }
     ui_state_.host_ready = status.session_ready;
     ui_state_.host_running = status.monitoring_running;
     // A failed Start/Stop command keeps the ready session usable and shows a
@@ -702,6 +820,107 @@ void AppWindow::on_host_status_message() {
     update_live_state_pulse();
     validate_focus();
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AppWindow::push_notification(NotificationKind kind, NotificationSeverity severity,
+                                  std::wstring title, std::wstring detail) {
+    GuiNotificationCategory category = GuiNotificationCategory::Session;
+    switch (kind) {
+    case NotificationKind::Monitoring: category = GuiNotificationCategory::Session; break;
+    case NotificationKind::Target: category = GuiNotificationCategory::TargetUpDown; break;
+    case NotificationKind::Alert: category = GuiNotificationCategory::PacketLoss; break;
+    case NotificationKind::Diagnostic: category = GuiNotificationCategory::Diagnostics; break;
+    }
+    const GuiNotificationPreference preference = notification_preference(category);
+    if (settings_state_.sound_enabled && preference.sound) (void)notification_sound_.play();
+    if (!settings_state_.visual_enabled || !preference.visual) return;
+    NotificationUi item;
+    item.kind = kind;
+    item.severity = severity;
+    item.title = std::move(title);
+    item.detail = std::move(detail);
+    item.observed_at = std::chrono::system_clock::now();
+    ui_state_.notifications.insert(ui_state_.notifications.begin(), std::move(item));
+    constexpr std::size_t kMaxObservedNotifications = 80;
+    if (ui_state_.notifications.size() > kMaxObservedNotifications) {
+        ui_state_.notifications.resize(kMaxObservedNotifications);
+    }
+}
+
+void AppWindow::record_diagnostic_notifications() {
+    std::map<std::string, int, std::less<>> current_states;
+    const auto record = [&](const DiagnosticFinding& finding) {
+        const std::string key = std::string(diagnostic_category_name(finding.category)) + ":" +
+                                finding.scope_id;
+        const int state = static_cast<int>(finding.state) * 16 +
+                          static_cast<int>(finding.severity) * 4 + static_cast<int>(finding.basis);
+        current_states[key] = state;
+        const auto previous = last_diagnostic_states_.find(key);
+        if (previous != last_diagnostic_states_.end() && previous->second == state) return;
+        NotificationSeverity severity = NotificationSeverity::Info;
+        if (finding.state == DiagnosticState::Cleared) {
+            severity = NotificationSeverity::Success;
+        } else if (finding.severity == DiagnosticSeverity::Critical) {
+            severity = NotificationSeverity::Critical;
+        } else if (finding.severity == DiagnosticSeverity::Warning) {
+            severity = NotificationSeverity::Warning;
+        }
+        const std::wstring label = finding.target_label.empty()
+                                       ? widen_utf8(diagnostic_category_name(finding.category))
+                                       : widen_utf8(finding.target_label);
+        const std::wstring title = label +
+                                   (finding.state == DiagnosticState::Cleared ? L" \u00B7 cleared"
+                                                                              : L" \u00B7 diagnostic");
+        push_notification(NotificationKind::Diagnostic, severity, title,
+                          widen_utf8(finding.explanation));
+    };
+    for (const auto& finding : alerts_model_.active_diagnostics()) record(finding);
+    for (const auto& finding : alerts_model_.cleared_diagnostics()) record(finding);
+    last_diagnostic_states_ = std::move(current_states);
+}
+
+void AppWindow::record_snapshot_notifications(const MonitoringSnapshot& snapshot) {
+    const int run_state = static_cast<int>(snapshot.state);
+    if (last_notification_run_state_ != run_state) {
+        if (snapshot.state == MonitoringRunState::Running) {
+            push_notification(NotificationKind::Monitoring, NotificationSeverity::Success,
+                              L"Monitoring started",
+                              L"Probe interval " + std::to_wstring(snapshot.interval.count()) + L" ms");
+        } else if (last_notification_run_state_ != -1) {
+            push_notification(NotificationKind::Monitoring, NotificationSeverity::Info,
+                              L"Monitoring stopped",
+                              std::to_wstring(snapshot.cycles_completed) + L" cycles completed");
+        }
+        last_notification_run_state_ = run_state;
+    }
+
+    std::map<std::string, int, std::less<>> current_states;
+    for (const auto& entry : snapshot.targets) {
+        const int state = entry.target.enabled ? static_cast<int>(entry.status) : 3;
+        current_states[entry.target.id] = state;
+        const auto previous = last_target_notification_states_.find(entry.target.id);
+        if (previous == last_target_notification_states_.end() || previous->second == state) continue;
+
+        NotificationSeverity severity = NotificationSeverity::Info;
+        if (!entry.target.enabled) {
+            severity = NotificationSeverity::Info;
+        } else if (entry.status == ConnectionStatus::Online) {
+            severity = NotificationSeverity::Success;
+        } else if (entry.status == ConnectionStatus::Offline) {
+            severity = NotificationSeverity::Warning;
+        }
+        std::wstring detail = entry.target.enabled ? connection_status_label(entry.status)
+                                                     : std::wstring(L"Disabled");
+        detail += L" \u00B7 Loss " + notification_metric(entry.statistics.packet_loss_percent) + L"%";
+        detail += L" \u00B7 Jitter " +
+                  (entry.statistics.average_jitter
+                       ? notification_metric(std::chrono::duration<double, std::milli>(
+                                                 *entry.statistics.average_jitter).count()) + L" ms"
+                       : std::wstring(L"-"));
+        push_notification(NotificationKind::Target, severity, notification_target_label(entry.target),
+                          std::move(detail));
+    }
+    last_target_notification_states_ = std::move(current_states);
 }
 
 void AppWindow::on_host_operation_message() {
@@ -739,9 +958,8 @@ void AppWindow::on_host_operation_message() {
                 settings_state_.file_warning = false;
                 settings_state_.file_notice = "Saved to data/gui-settings.cfg.";
             } else {
-                // Roll the live theme preview back to the last applied settings.
-                settings_state_.theme = applied_settings_.theme;
-                history_quality_.theme = applied_settings_.theme;
+                // Restore every previewed preference, not only the theme.
+                apply_settings_to_ui(applied_settings_);
             }
             break;
         case HostOperationKind::SetTargetColors:
@@ -792,7 +1010,12 @@ void AppWindow::on_char(WPARAM wparam) {
         if (!field) return;
     } else if (history_quality_.view == DashboardViewMode::Dns) {
         auto& dns = ui_state_.dns;
-        if (dns.form.open) {
+        if (dns.benchmark.open) {
+            if (!dns.benchmark.custom_duration_focus || dns.benchmark.running) return;
+            field = &dns.benchmark.custom_duration_text;
+            max_length = 6;
+            numeric_field = true;
+        } else if (dns.form.open) {
             if (dns.form.focus == 1) {
                 field = &dns.form.name;
                 max_length = 80;
@@ -845,12 +1068,17 @@ void AppWindow::on_char(WPARAM wparam) {
         settings_state_.message.clear();
         settings_state_.message_error = false;
     } else {
-        ui_state_.dns.form.error.clear();
-        ui_state_.dns.catalog_message.clear();
-        ui_state_.dns.catalog_message_error = false;
-        if (!ui_state_.dns.form.open) {
-            ui_state_.dns.catalog_page = 0;
-            rebuild_dns_catalog_view();
+        auto& dns = ui_state_.dns;
+        if (dns.benchmark.open) {
+            dns.benchmark.error.clear();
+        } else {
+            dns.form.error.clear();
+            dns.catalog_message.clear();
+            dns.catalog_message_error = false;
+            if (!dns.form.open) {
+                dns.catalog_scroll = 0;
+                rebuild_dns_catalog_view();
+            }
         }
     }
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
@@ -878,6 +1106,7 @@ void AppWindow::move_focus(bool reverse) {
     settings_state_.focus = 0;
     ui_state_.dns.form.focus = 0;
     ui_state_.dns.search_focus = false;
+    ui_state_.dns.benchmark.custom_duration_focus = false;
     if (controls.empty()) {
         focused_control_ = DashboardControl::None;
         focused_index_ = 0;
@@ -939,6 +1168,15 @@ void AppWindow::on_key_down(WPARAM wparam) {
             changed = true;
         }
         auto& dns = ui_state_.dns;
+        if (dns.benchmark.open) {
+            if (dns.benchmark.running ||
+                (dns_benchmark_session_ && dns_benchmark_session_->running())) {
+                cancel_dns_benchmark();
+            } else {
+                close_dns_benchmark();
+            }
+            return;
+        }
         if (dns.confirmation.active) {
             cancel_dns_confirmation();
             changed = true;
@@ -957,8 +1195,50 @@ void AppWindow::on_key_down(WPARAM wparam) {
             dns.search_focus = false;
             changed = true;
         }
+        if (dns.benchmark.custom_duration_focus) {
+            dns.benchmark.custom_duration_focus = false;
+            changed = true;
+        }
         if (changed && hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
         return;
+    }
+    if (history_quality_.view == DashboardViewMode::Dns && ui_state_.dns.benchmark.open) {
+        auto& benchmark = ui_state_.dns.benchmark;
+        if (key == VK_RETURN && benchmark.custom_duration_focus) {
+            std::chrono::milliseconds duration;
+            std::wstring error;
+            if (!dns_benchmark_parse_custom_duration(benchmark.custom_duration_text, duration, &error)) {
+                benchmark.error = std::move(error);
+            } else {
+                benchmark.error.clear();
+                benchmark.custom_duration_focus = false;
+            }
+            if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
+        }
+        const bool result_focus =
+            focused_control_ == DashboardControl::DnsBenchmarkResultsPrev ||
+            focused_control_ == DashboardControl::DnsBenchmarkResultsNext ||
+            focused_control_ == DashboardControl::DnsBenchmarkResultsScrollbar;
+        if (!benchmark.custom_duration_focus &&
+            (key == VK_PRIOR || key == VK_NEXT ||
+             (result_focus && (key == VK_UP || key == VK_DOWN || key == VK_HOME || key == VK_END)))) {
+            float width_dip = 0.0f;
+            float height_dip = 0.0f;
+            client_size_dip(width_dip, height_dip);
+            const DnsScrollInfo info = view_.dns_benchmark_scroll_info(width_dip, height_dip, ui_state_);
+            const std::size_t page = std::max<std::size_t>(1, info.visible_rows);
+            std::size_t next = benchmark.result_scroll;
+            if (key == VK_PRIOR) next = next > page ? next - page : 0;
+            if (key == VK_NEXT) next = std::min(info.max_scroll, next + page);
+            if (key == VK_UP) next = next > 0 ? next - 1 : 0;
+            if (key == VK_DOWN) next = std::min(info.max_scroll, next + 1);
+            if (key == VK_HOME) next = 0;
+            if (key == VK_END) next = info.max_scroll;
+            benchmark.result_scroll = next;
+            if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
+        }
     }
     if (key != VK_RETURN && key != VK_SPACE) return;
     // While typing in a text field, Space belongs to the field and Enter is
@@ -967,7 +1247,8 @@ void AppWindow::on_key_down(WPARAM wparam) {
         (history_quality_.view == DashboardViewMode::Targets && targets_state_.focus != 0) ||
         (history_quality_.view == DashboardViewMode::Settings && settings_state_.focus != 0) ||
         (history_quality_.view == DashboardViewMode::Dns &&
-         (ui_state_.dns.search_focus || ui_state_.dns.form.focus != 0));
+         (ui_state_.dns.search_focus || ui_state_.dns.form.focus != 0 ||
+          ui_state_.dns.benchmark.custom_duration_focus));
     if (editing_text) return;
     if (focused_control_ == DashboardControl::None) return;
     validate_focus();
@@ -1181,6 +1462,248 @@ void AppWindow::initialize_dns(const std::filesystem::path& data_directory) {
         system, elevation, flush, dns_rollback_store_,
         [window] { PostMessageW(window, kMessageDns, 0, 0); }, std::function<std::int64_t()>{},
         dns_rollback_path_);
+    initialize_dns_benchmark();
+}
+
+void AppWindow::initialize_dns_benchmark() {
+    try {
+        auto dns_client = std::make_shared<WindowsDnsQueryClient>();
+        auto icmp_client = std::make_shared<WindowsIcmpEchoClient>();
+        const HWND window = hwnd_;
+        dns_benchmark_session_ = std::make_unique<DnsBenchmarkSession>(
+            std::move(dns_client), std::move(icmp_client),
+            [this, window] {
+                // Coalesce wake-ups while a high-rate local server is responding.
+                // The UI always takes the newest complete snapshot on delivery.
+                bool expected = false;
+                if (!dns_benchmark_notify_pending_.compare_exchange_strong(
+                        expected, true, std::memory_order_acq_rel)) {
+                    return;
+                }
+                if (!PostMessageW(window, kMessageDnsBenchmark, 0, 0)) {
+                    dns_benchmark_notify_pending_.store(false, std::memory_order_release);
+                }
+            });
+    } catch (const std::exception& exception) {
+        ui_state_.dns.benchmark.error =
+            widen_utf8(std::string("DNS benchmark unavailable: ") + exception.what());
+    } catch (...) {
+        ui_state_.dns.benchmark.error = L"DNS benchmark unavailable: the Windows clients could not be created.";
+    }
+}
+
+void AppWindow::on_dns_benchmark_message() {
+    dns_benchmark_notify_pending_.store(false, std::memory_order_release);
+    if (closing_ || !dns_benchmark_session_) return;
+    auto& benchmark = ui_state_.dns.benchmark;
+    const bool was_running = benchmark.running;
+    benchmark.snapshot = dns_benchmark_session_->snapshot();
+    benchmark.has_snapshot = benchmark.snapshot.status != DnsBenchmarkStatus::Idle;
+    benchmark.running = dns_benchmark_session_->running();
+    benchmark.stopping = benchmark.running && benchmark.stopping;
+    if (!benchmark.running) benchmark.stopping = false;
+    float width_dip = 0.0f;
+    float height_dip = 0.0f;
+    client_size_dip(width_dip, height_dip);
+    if (width_dip > 0.0f && height_dip > 0.0f) {
+        const DnsScrollInfo info = view_.dns_benchmark_scroll_info(width_dip, height_dip, ui_state_);
+        benchmark.result_scroll = std::min(benchmark.result_scroll, info.max_scroll);
+    }
+    if (was_running && !benchmark.running && focused_control_ == DashboardControl::DnsBenchmarkCancel) {
+        focused_control_ = benchmark.catalog_available ? DashboardControl::DnsBenchmarkTestAll
+                                                       : DashboardControl::DnsBenchmarkClose;
+        focused_index_ = 0;
+    }
+    validate_focus();
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AppWindow::open_dns_benchmark() {
+    auto& dns = ui_state_.dns;
+    if (closing_ || dns.operation_busy || dns.flush_busy || dns.confirmation.active || dns.form.open) {
+        return;
+    }
+    dns.benchmark.open = true;
+    dns.adapter_dropdown_open = false;
+    dns.search_focus = false;
+    dns.form.focus = 0;
+    focused_control_ = DashboardControl::DnsBenchmarkDuration10;
+    focused_index_ = 0;
+    hot_control_ = DashboardControl::None;
+    pressed_control_ = DashboardControl::None;
+    pressed_index_ = 0;
+    ui_state_.hot_control_index = 0;
+    ui_state_.pressed_control_index = 0;
+    validate_focus();
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AppWindow::begin_dns_benchmark(DnsBenchmarkScope scope, std::size_t filtered_index) {
+    auto& dns = ui_state_.dns;
+    auto& benchmark = dns.benchmark;
+    if (closing_ || dns.operation_busy || dns.flush_busy || dns.confirmation.active || dns.form.open) {
+        return;
+    }
+    if (dns_benchmark_session_ && dns_benchmark_session_->running()) return;
+    benchmark.open = true;
+    dns.adapter_dropdown_open = false;
+    dns.search_focus = false;
+    dns.form.focus = 0;
+    benchmark.has_snapshot = false;
+    benchmark.snapshot = DnsBenchmarkSnapshot{};
+    benchmark.result_scroll = 0;
+    benchmark.error.clear();
+    benchmark.notice.clear();
+    benchmark.stopping = false;
+    benchmark.scope = scope;
+    benchmark.custom_duration_focus = false;
+
+    if (scope == DnsBenchmarkScope::Individual) {
+        if (filtered_index >= dns_filtered_entries_.size()) {
+            benchmark.error = L"That DNS catalog row is no longer available.";
+            focused_control_ = DashboardControl::DnsBenchmarkClose;
+            focused_index_ = 0;
+            if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
+        }
+        const DnsCatalogEntry& entry = dns_filtered_entries_[filtered_index];
+        benchmark.individual_label = widen_utf8(entry.name);
+        const DnsBenchmarkTargetCollectionUi individual = dns_benchmark_entry_targets(entry);
+        benchmark.individual_targets = individual.targets;
+        benchmark.has_individual_selection = true;
+    }
+
+    std::chrono::milliseconds duration;
+    std::wstring duration_error;
+    if (!dns_benchmark_duration_ms(benchmark.duration_preset, benchmark.custom_duration_text,
+                                   duration, &duration_error)) {
+        benchmark.error = std::move(duration_error);
+        focused_control_ = DashboardControl::DnsBenchmarkCustomDuration;
+        focused_index_ = 0;
+        if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    benchmark.concurrency = std::clamp(benchmark.concurrency, dns_benchmark_min_concurrency,
+                                      dns_benchmark_max_concurrency);
+
+    DnsBenchmarkTargetCollectionUi targets;
+    if (scope == DnsBenchmarkScope::All) {
+        // All means the complete visible catalog, not the current search/filter.
+        targets = dns_benchmark_catalog_targets(dns_catalog_.visible_entries());
+        benchmark.run_description = L"All catalog DNS";
+    } else if (scope == DnsBenchmarkScope::Selected) {
+        targets = dns_benchmark_selected_targets(dns, dns_catalog_.visible_entries());
+        benchmark.run_description = L"Selected DNS";
+    } else {
+        targets.targets = benchmark.individual_targets;
+        benchmark.run_description = L"Individual: " + benchmark.individual_label;
+    }
+    if (!dns_benchmark_session_) {
+        benchmark.error = benchmark.error.empty()
+                              ? L"The DNS benchmark session is unavailable."
+                              : benchmark.error;
+        focused_control_ = DashboardControl::DnsBenchmarkClose;
+        focused_index_ = 0;
+        if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    if (targets.targets.empty()) {
+        if (scope == DnsBenchmarkScope::Selected) {
+            benchmark.error =
+                L"No literal DNS server is selected. Choose a catalog entry or static server address; Automatic (DHCP) is not used.";
+        } else if (scope == DnsBenchmarkScope::Individual) {
+            benchmark.error = L"This catalog row has no valid literal DNS addresses.";
+        } else {
+            benchmark.error = L"The catalog has no valid literal DNS addresses.";
+        }
+        focused_control_ = DashboardControl::DnsBenchmarkClose;
+        focused_index_ = 0;
+        if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    benchmark.run_description += L" · " + std::to_wstring(targets.targets.size()) + L" servers";
+    if (targets.capped_addresses > 0) {
+        benchmark.notice = L"First " + std::to_wstring(targets.targets.size()) + L" of " +
+                           std::to_wstring(targets.targets.size() + targets.capped_addresses) +
+                           L" valid literal servers; " + std::to_wstring(targets.capped_addresses) +
+                           L" omitted by the explicit caller workload limit.";
+    }
+    if (targets.invalid_addresses > 0) {
+        if (!benchmark.notice.empty()) benchmark.notice += L" ";
+        benchmark.notice += L"Invalid addresses skipped: " + std::to_wstring(targets.invalid_addresses) + L".";
+    }
+    if (targets.duplicate_addresses > 0) {
+        if (!benchmark.notice.empty()) benchmark.notice += L" ";
+        benchmark.notice += L"Duplicate addresses merged: " + std::to_wstring(targets.duplicate_addresses) + L".";
+    }
+
+    DnsBenchmarkPlan plan;
+    plan.targets = std::move(targets.targets);
+    plan.duration = duration;
+    plan.query_timeout = dns_benchmark_default_query_timeout;
+    plan.concurrency = benchmark.concurrency;
+    plan.icmp_enabled = benchmark.icmp_enabled;
+    plan.query_name = "example.com";
+    std::string start_error;
+    if (!dns_benchmark_session_->start(std::move(plan), &start_error)) {
+        benchmark.error = widen_utf8(start_error);
+        benchmark.running = false;
+        benchmark.stopping = false;
+        focused_control_ = DashboardControl::DnsBenchmarkClose;
+        focused_index_ = 0;
+    } else {
+        benchmark.running = true;
+        benchmark.snapshot = dns_benchmark_session_->snapshot();
+        benchmark.has_snapshot = true;
+        focused_control_ = DashboardControl::DnsBenchmarkCancel;
+        focused_index_ = 0;
+    }
+    validate_focus();
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AppWindow::cancel_dns_benchmark() {
+    if (!dns_benchmark_session_) return;
+    auto& benchmark = ui_state_.dns.benchmark;
+    const bool was_running = dns_benchmark_session_->running();
+    dns_benchmark_session_->cancel();
+    benchmark.snapshot = dns_benchmark_session_->snapshot();
+    benchmark.has_snapshot = benchmark.snapshot.status != DnsBenchmarkStatus::Idle;
+    benchmark.running = dns_benchmark_session_->running();
+    benchmark.stopping = benchmark.running && was_running;
+    benchmark.custom_duration_focus = false;
+    if (benchmark.open) {
+        focused_control_ = DashboardControl::DnsBenchmarkClose;
+        focused_index_ = 0;
+    }
+    validate_focus();
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AppWindow::close_dns_benchmark() {
+    auto& benchmark = ui_state_.dns.benchmark;
+    if (!benchmark.open) return;
+    if (dns_benchmark_session_ && dns_benchmark_session_->running()) {
+        dns_benchmark_session_->stop();
+        benchmark.snapshot = dns_benchmark_session_->snapshot();
+        benchmark.has_snapshot = benchmark.snapshot.status != DnsBenchmarkStatus::Idle;
+    }
+    benchmark.running = false;
+    benchmark.stopping = false;
+    benchmark.open = false;
+    benchmark.custom_duration_focus = false;
+    benchmark.result_scrollbar_dragging = false;
+    benchmark.result_scrollbar_drag_offset = 0.0f;
+    if (GetCapture() == hwnd_) ReleaseCapture();
+    hot_control_ = DashboardControl::None;
+    pressed_control_ = DashboardControl::None;
+    pressed_index_ = 0;
+    ui_state_.hot_control_index = 0;
+    ui_state_.pressed_control_index = 0;
+    focused_control_ = DashboardControl::DnsBenchmarkOpen;
+    focused_index_ = 0;
+    validate_focus();
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 void AppWindow::request_dns_load(bool force_refresh) {
@@ -1203,6 +1726,8 @@ void AppWindow::on_dns_message() {
 
 void AppWindow::rebuild_dns_catalog_view() {
     auto& dns = ui_state_.dns;
+    dns.benchmark.catalog_available =
+        !dns_benchmark_catalog_targets(dns_catalog_.visible_entries(), 1).targets.empty();
     DnsCatalog::CategoryFilter category = DnsCatalog::CategoryFilter::All;
     switch (dns.category_filter) {
     case DnsCatalogFilter::All: category = DnsCatalog::CategoryFilter::All; break;
@@ -1236,18 +1761,40 @@ void AppWindow::rebuild_dns_catalog_view() {
         dns.catalog_rows.push_back(std::move(row));
     }
     const std::size_t total = dns.catalog_rows.size();
-    const std::size_t pages =
-        total == 0 ? 1 : (total + dns_catalog_page_size - 1) / dns_catalog_page_size;
-    if (dns.catalog_page >= pages) dns.catalog_page = pages - 1;
-    dns.catalog_page_count = pages;
+    float width_dip = 0.0f;
+    float height_dip = 0.0f;
+    client_size_dip(width_dip, height_dip);
+    if (width_dip > 0.0f && height_dip > 0.0f) {
+        const DnsScrollInfo info = view_.dns_scroll_info(width_dip, height_dip, ui_state_);
+        dns.catalog_visible_rows = std::max<std::size_t>(1, info.visible_rows);
+        dns.catalog_scroll = std::min(dns.catalog_scroll, info.max_scroll);
+    } else {
+        dns.catalog_visible_rows = dns_catalog_page_size;
+        const std::size_t max_scroll =
+            total > dns.catalog_visible_rows ? total - dns.catalog_visible_rows : 0;
+        dns.catalog_scroll = std::min(dns.catalog_scroll, max_scroll);
+    }
     bool selected_visible = false;
-    for (const auto& row : dns.catalog_rows) {
-        if (row.id == dns.selected_catalog_id) {
+    std::size_t selected_index = 0;
+    for (std::size_t i = 0; i < dns.catalog_rows.size(); ++i) {
+        if (dns.catalog_rows[i].id == dns.selected_catalog_id) {
             selected_visible = true;
+            selected_index = i;
             break;
         }
     }
-    if (!selected_visible) dns.selected_catalog_id.clear();
+    const bool selected_exists =
+        !dns.selected_catalog_id.empty() && dns_catalog_.find(dns.selected_catalog_id).has_value();
+    if (!selected_visible && !selected_exists) {
+        dns.selected_catalog_id.clear();
+    } else if (selected_visible) {
+        if (selected_index < dns.catalog_scroll) {
+            dns.catalog_scroll = selected_index;
+        } else if (selected_index >= dns.catalog_scroll + dns.catalog_visible_rows) {
+            dns.catalog_scroll = selected_index - dns.catalog_visible_rows + 1;
+        }
+    }
+    dns_benchmark_refresh_selected_target_availability(dns, dns_catalog_.visible_entries());
 }
 
 void AppWindow::sync_dns_snapshot(const DnsManagerSnapshot& snapshot) {
@@ -1340,6 +1887,7 @@ void AppWindow::select_dns_catalog_entry(std::size_t filtered_index) {
     dns.operation_message.clear();
     dns.operation_error = false;
     dns.operation_success = false;
+    dns_benchmark_refresh_selected_target_availability(dns, dns_catalog_.visible_entries());
 }
 
 void AppWindow::set_dns_automatic(DnsProtocol protocol) {
@@ -1356,6 +1904,7 @@ void AppWindow::set_dns_automatic(DnsProtocol protocol) {
     dns.operation_message.clear();
     dns.operation_error = false;
     dns.operation_success = false;
+    dns_benchmark_refresh_selected_target_availability(dns, dns_catalog_.visible_entries());
 }
 
 void AppWindow::begin_dns_apply(bool ipv4, bool ipv6) {
@@ -1461,6 +2010,15 @@ void AppWindow::begin_dns_apply(bool ipv4, bool ipv6) {
     confirmation.new_servers = new_servers;
     confirmation.previous_servers = previous_servers;
     confirmation.warning = warning;
+    if (!is_process_elevated()) {
+        if (!confirmation.warning.empty()) confirmation.warning += L" ";
+        confirmation.warning +=
+            L"Windows requires administrator rights to change adapter DNS. If this account is a standard user, Windows may ask for an administrator account's credentials.";
+        if (plan.changes.size() > 1) {
+            confirmation.warning +=
+                L" A combined IPv4 and IPv6 operation may show one Windows prompt per protocol.";
+        }
+    }
     dns.confirmation = std::move(confirmation);
     dns.operation_message.clear();
     dns.operation_error = false;
@@ -1505,6 +2063,10 @@ void AppWindow::begin_dns_restore_previous() {
         dns_config_summary(dns.current_ipv6);
     confirmation.warning =
         L"This restores only the saved protocol(s) on the selected adapter. Monitoring is not affected.";
+    if (!is_process_elevated()) {
+        confirmation.warning +=
+            L" Windows may require administrator credentials if this is a standard-user account.";
+    }
     dns.confirmation = std::move(confirmation);
     dns_pending_restore_ = true;
     dns.operation_message.clear();
@@ -1694,13 +2256,156 @@ void AppWindow::request_dns_flush() {
         return;
     }
     dns.flush_busy = true;
-    dns.flush_message = L"Flushing the DNS cache...";
+    dns.flush_message = is_process_elevated()
+                            ? L"Flushing the DNS cache..."
+                            : L"Flushing the DNS cache. Windows may require administrator credentials.";
     dns.flush_error = false;
     dns.flush_success = false;
     dns.operation_message.clear();
     dns.operation_error = false;
     dns.operation_success = false;
     dns_controller_->request_flush(true);
+}
+
+void AppWindow::copy_dns_selection() {
+    auto& dns = ui_state_.dns;
+    const auto selected = dns_catalog_.find(dns.selected_catalog_id);
+    if (!selected) return;
+    std::wstring text = widen_utf8(selected->primary);
+    if (!selected->secondary.empty()) text += L", " + widen_utf8(selected->secondary);
+    bool copied = false;
+    if (OpenClipboard(hwnd_)) {
+        if (EmptyClipboard()) {
+            const std::size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+            HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+            if (memory) {
+                auto* destination = static_cast<wchar_t*>(GlobalLock(memory));
+                if (destination) {
+                    std::copy(text.begin(), text.end(), destination);
+                    destination[text.size()] = L'\0';
+                    GlobalUnlock(memory);
+                    if (SetClipboardData(CF_UNICODETEXT, memory)) {
+                        copied = true;
+                    } else {
+                        GlobalFree(memory);
+                    }
+                } else {
+                    GlobalFree(memory);
+                }
+            }
+        }
+        CloseClipboard();
+    }
+    dns.catalog_message_error = !copied;
+    dns.catalog_message =
+        copied ? L"DNS address copied to the clipboard." : L"The Windows clipboard is unavailable.";
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AppWindow::scroll_dns_catalog(long wheel_delta) {
+    if (history_quality_.view != DashboardViewMode::Dns || ui_state_.dns.benchmark.open) return;
+    auto& dns = ui_state_.dns;
+    float width_dip = 0.0f;
+    float height_dip = 0.0f;
+    client_size_dip(width_dip, height_dip);
+    if (width_dip <= 0.0f || height_dip <= 0.0f) return;
+    const DnsScrollInfo info = view_.dns_scroll_info(width_dip, height_dip, ui_state_);
+    if (info.max_scroll == 0) return;
+    long steps = wheel_delta / WHEEL_DELTA;
+    if (steps == 0) steps = wheel_delta > 0 ? 1 : -1;
+    const long rows = steps * 3;
+    const long long requested = static_cast<long long>(dns.catalog_scroll) - rows;
+    dns.catalog_scroll = static_cast<std::size_t>(
+        std::clamp<long long>(requested, 0, static_cast<long long>(info.max_scroll)));
+    dns.search_focus = false;
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AppWindow::set_dns_catalog_scrollbar_from_y(float y_dip) {
+    auto& dns = ui_state_.dns;
+    float width_dip = 0.0f;
+    float height_dip = 0.0f;
+    client_size_dip(width_dip, height_dip);
+    if (width_dip <= 0.0f || height_dip <= 0.0f) return;
+    const DnsScrollInfo info = view_.dns_scroll_info(width_dip, height_dip, ui_state_);
+    if (info.max_scroll == 0) return;
+    const float track_height = info.track.bottom - info.track.top;
+    const float thumb_height = info.thumb.bottom - info.thumb.top;
+    const float travel = track_height - thumb_height;
+    if (travel <= 0.0f) return;
+    const float thumb_top = y_dip - dns.catalog_scrollbar_drag_offset;
+    const float fraction = std::clamp((thumb_top - info.track.top) / travel, 0.0f, 1.0f);
+    dns.catalog_scroll = static_cast<std::size_t>(
+        fraction * static_cast<float>(info.max_scroll) + 0.5f);
+    dns.search_focus = false;
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AppWindow::scroll_dns_benchmark(long wheel_delta) {
+    if (history_quality_.view != DashboardViewMode::Dns || !ui_state_.dns.benchmark.open) return;
+    auto& benchmark = ui_state_.dns.benchmark;
+    float width_dip = 0.0f;
+    float height_dip = 0.0f;
+    client_size_dip(width_dip, height_dip);
+    if (width_dip <= 0.0f || height_dip <= 0.0f) return;
+    const DnsScrollInfo info = view_.dns_benchmark_scroll_info(width_dip, height_dip, ui_state_);
+    if (info.max_scroll == 0) return;
+    long steps = wheel_delta / WHEEL_DELTA;
+    if (steps == 0) steps = wheel_delta > 0 ? 1 : -1;
+    const long rows = steps * 3;
+    const long long requested = static_cast<long long>(benchmark.result_scroll) - rows;
+    benchmark.result_scroll = static_cast<std::size_t>(
+        std::clamp<long long>(requested, 0, static_cast<long long>(info.max_scroll)));
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AppWindow::set_dns_benchmark_scrollbar_from_y(float y_dip) {
+    auto& benchmark = ui_state_.dns.benchmark;
+    float width_dip = 0.0f;
+    float height_dip = 0.0f;
+    client_size_dip(width_dip, height_dip);
+    if (width_dip <= 0.0f || height_dip <= 0.0f) return;
+    const DnsScrollInfo info = view_.dns_benchmark_scroll_info(width_dip, height_dip, ui_state_);
+    if (info.max_scroll == 0) return;
+    const float track_height = info.track.bottom - info.track.top;
+    const float thumb_height = info.thumb.bottom - info.thumb.top;
+    const float travel = track_height - thumb_height;
+    if (travel <= 0.0f) return;
+    const float thumb_top = y_dip - benchmark.result_scrollbar_drag_offset;
+    const float fraction = std::clamp((thumb_top - info.track.top) / travel, 0.0f, 1.0f);
+    benchmark.result_scroll = static_cast<std::size_t>(
+        fraction * static_cast<float>(info.max_scroll) + 0.5f);
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+bool AppWindow::dns_benchmark_point_in_scroll_area(float x_dip, float y_dip) const noexcept {
+    if (history_quality_.view != DashboardViewMode::Dns || !ui_state_.dns.benchmark.open ||
+        ui_state_.dns.confirmation.active || ui_state_.dns.form.open) {
+        return false;
+    }
+    float width_dip = 0.0f;
+    float height_dip = 0.0f;
+    client_size_dip(width_dip, height_dip);
+    if (width_dip <= 0.0f || height_dip <= 0.0f) return false;
+    const DnsScrollInfo info = view_.dns_benchmark_scroll_info(width_dip, height_dip, ui_state_);
+    const auto inside = [&](const D2D1_RECT_F& rect) {
+        return x_dip >= rect.left && x_dip <= rect.right && y_dip >= rect.top && y_dip <= rect.bottom;
+    };
+    return inside(info.viewport) || inside(info.track);
+}
+
+bool AppWindow::dns_catalog_point_in_scroll_area(float x_dip, float y_dip) const noexcept {
+    if (history_quality_.view != DashboardViewMode::Dns || ui_state_.dns.benchmark.open) return false;
+    if (ui_state_.dns.confirmation.active || ui_state_.dns.form.open) return false;
+    float width_dip = 0.0f;
+    float height_dip = 0.0f;
+    client_size_dip(width_dip, height_dip);
+    if (width_dip <= 0.0f || height_dip <= 0.0f) return false;
+    const DnsScrollInfo info = view_.dns_scroll_info(width_dip, height_dip, ui_state_);
+    const auto inside = [&](const D2D1_RECT_F& rect) {
+        return x_dip >= rect.left && x_dip <= rect.right && y_dip >= rect.top && y_dip <= rect.bottom;
+    };
+    return inside(info.viewport) || inside(info.track);
 }
 
 void AppWindow::on_history_quality_message() {
@@ -1733,7 +2438,8 @@ void AppWindow::request_history(std::size_t offset) {
     history_quality_.history_loading = true;
     try {
         history_generation_ = history_controller_->request_history(
-            history_quality_.history_range, offset, history_quality_.current_session_id);
+            history_quality_.history_range, offset, history_quality_.current_session_id,
+            history_quality_.history_target_id);
     } catch (const std::exception& exception) {
         HistoryViewData failed;
         failed.error = exception.what();
@@ -1802,9 +2508,84 @@ void AppWindow::apply_settings_to_ui(const GuiSettings& settings) {
     settings_state_.sound_enabled = settings.sound_enabled;
     settings_state_.visual_enabled = settings.visual_enabled;
     settings_state_.theme = settings.theme;
+    settings_state_.notifications = settings.notifications;
+    settings_state_.accent = settings.accent;
+    settings_state_.density = settings.density;
+    settings_state_.sidebar_labels = settings.sidebar_labels;
+    settings_state_.reduced_motion = settings.reduced_motion;
+    settings_state_.default_history_range = settings.default_history_range;
+    settings_state_.chart_grid = settings.chart_grid;
+    settings_state_.chart_legend = settings.chart_legend;
+    settings_state_.chart_disabled_targets = settings.chart_disabled_targets;
     history_quality_.theme = settings.theme;
+    history_quality_.chart_grid = settings.chart_grid;
+    history_quality_.chart_legend = settings.chart_legend;
+    history_quality_.chart_disabled_targets = settings.chart_disabled_targets;
+    ui_state_.accent = settings.accent;
+    ui_state_.density = settings.density;
+    ui_state_.sidebar_labels = settings.sidebar_labels;
+    ui_state_.reduced_motion = settings.reduced_motion;
+    ui_state_.show_disabled_target_series = settings.chart_disabled_targets;
     ui_state_.target_colors = settings.target_colors;
     model_.set_chart_colors(settings.target_colors);
+    model_.set_series_visibility(settings.series_visibility);
+    if (host_) host_->configure_notification_sound(settings.sound_enabled, settings.notifications);
+    const auto to_history_range = [](GuiHistoryRange range) {
+        switch (range) {
+        case GuiHistoryRange::Last24Hours: return HistoryRangePreset::Last24Hours;
+        case GuiHistoryRange::Last7Days: return HistoryRangePreset::Last7Days;
+        case GuiHistoryRange::Last30Days: return HistoryRangePreset::Last30Days;
+        case GuiHistoryRange::All: return HistoryRangePreset::All;
+        }
+        return HistoryRangePreset::Last7Days;
+    };
+    history_quality_.history_range = to_history_range(settings.default_history_range);
+    apply_effective_motion();
+}
+
+void AppWindow::preview_appearance_settings() {
+    history_quality_.theme = settings_state_.theme;
+    history_quality_.chart_grid = settings_state_.chart_grid;
+    history_quality_.chart_legend = settings_state_.chart_legend;
+    history_quality_.chart_disabled_targets = settings_state_.chart_disabled_targets;
+    ui_state_.accent = settings_state_.accent;
+    ui_state_.density = settings_state_.density;
+    ui_state_.sidebar_labels = settings_state_.sidebar_labels;
+    ui_state_.reduced_motion = settings_state_.reduced_motion;
+    ui_state_.show_disabled_target_series = settings_state_.chart_disabled_targets;
+    if (host_) {
+        host_->configure_notification_sound(settings_state_.sound_enabled,
+                                            settings_state_.notifications);
+    }
+    apply_effective_motion();
+}
+
+void AppWindow::apply_effective_motion() {
+    animations_enabled_ = system_animations_enabled_ && !settings_state_.reduced_motion;
+    if (!animations_enabled_) {
+        stop_animation_timer();
+        ui_state_.view_fade = 1.0f;
+        ui_state_.view_slide = 0.0f;
+        ui_state_.state_pulse = 0.0f;
+        ui_state_.hover_blend = 1.0f;
+    }
+}
+
+GuiNotificationPreference AppWindow::notification_preference(
+    GuiNotificationCategory category) const noexcept {
+    const auto& preferences = settings_state_.notifications;
+    switch (category) {
+    case GuiNotificationCategory::Session: return preferences.session;
+    case GuiNotificationCategory::TargetUpDown: return preferences.target_up_down;
+    case GuiNotificationCategory::PacketLoss: return preferences.packet_loss;
+    case GuiNotificationCategory::Jitter: return preferences.jitter;
+    case GuiNotificationCategory::Diagnostics: return preferences.diagnostics;
+    }
+    return preferences.session;
+}
+
+bool AppWindow::should_display_notification(GuiNotificationCategory category) const noexcept {
+    return settings_state_.visual_enabled && notification_preference(category).visual;
 }
 
 void AppWindow::send_target_save() {
@@ -1883,13 +2664,23 @@ void AppWindow::send_settings_save() {
         if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
         return;
     }
-    GuiSettings candidate;
+    GuiSettings candidate = applied_settings_;
     candidate.interval = interval;
     candidate.timeout = timeout;
     candidate.sound_enabled = settings_state_.sound_enabled;
     candidate.visual_enabled = settings_state_.visual_enabled;
     candidate.theme = settings_state_.theme;
     candidate.target_colors = ui_state_.target_colors;
+    candidate.notifications = settings_state_.notifications;
+    candidate.accent = settings_state_.accent;
+    candidate.density = settings_state_.density;
+    candidate.sidebar_labels = settings_state_.sidebar_labels;
+    candidate.reduced_motion = settings_state_.reduced_motion;
+    candidate.default_history_range = settings_state_.default_history_range;
+    candidate.chart_grid = settings_state_.chart_grid;
+    candidate.chart_legend = settings_state_.chart_legend;
+    candidate.chart_disabled_targets = settings_state_.chart_disabled_targets;
+    candidate.series_visibility = model_.series_visibility();
     std::string validation_error;
     if (!validate_gui_settings(candidate, validation_error)) {
         settings_state_.message = validation_error;
@@ -1905,6 +2696,7 @@ void AppWindow::send_settings_save() {
     active_operation_id_ = host_->request_apply_settings(candidate);
     if (active_operation_id_ == 0) {
         settings_state_.busy = false;
+        apply_settings_to_ui(applied_settings_);
         settings_state_.message = "Monitoring host is shutting down.";
         settings_state_.message_error = true;
     }
@@ -1912,6 +2704,10 @@ void AppWindow::send_settings_save() {
 }
 
 void AppWindow::activate_control(DashboardControl control, std::size_t index) {
+    const bool benchmark_panel_control = control >= DashboardControl::DnsBenchmarkDuration5 &&
+                                         control <= DashboardControl::DnsBenchmarkResultsScrollbar;
+    if (ui_state_.dns.benchmark.open && !benchmark_panel_control) return;
+    if (!ui_state_.dns.benchmark.open && benchmark_panel_control) return;
     if (ui_state_.dns.adapter_dropdown_open && control != DashboardControl::DnsAdapterSelector &&
         control != DashboardControl::DnsAdapterRow && control != DashboardControl::DnsAdapterListPrev &&
         control != DashboardControl::DnsAdapterListNext) {
@@ -1969,6 +2765,11 @@ void AppWindow::activate_control(DashboardControl control, std::size_t index) {
         history_quality_.history_range = HistoryRangePreset::All;
         request_history(0);
         break;
+    case DashboardControl::HistoryTargetClear:
+        history_quality_.history_target_id.clear();
+        history_quality_.history_target_label.clear();
+        request_history(0);
+        break;
     case DashboardControl::HistoryPrev: {
         const std::size_t offset = history_quality_.history_offset;
         request_history(offset > history_session_page_size ? offset - history_session_page_size : 0);
@@ -2024,6 +2825,19 @@ void AppWindow::activate_control(DashboardControl control, std::size_t index) {
             apply_target_color(false, live_chart_preset_colors[index]);
         }
         break;
+    case DashboardControl::TargetHistory: {
+        if (!model_.has_snapshot()) break;
+        const auto& targets = model_.snapshot().targets;
+        if (index >= targets.size()) break;
+        const Target& target = targets[index].target;
+        history_quality_.history_target_id = target.id;
+        history_quality_.history_target_label = notification_target_label(target);
+        targets_state_.focus = 0;
+        leave_history_quality_views();
+        enter_view(DashboardViewMode::History);
+        request_history(0);
+        break;
+    }
     case DashboardControl::TargetRow:
         select_target(index);
         break;
@@ -2078,12 +2892,14 @@ void AppWindow::activate_control(DashboardControl control, std::size_t index) {
     case DashboardControl::SettingsSound:
         if (!settings_mutable()) break;
         settings_state_.sound_enabled = !settings_state_.sound_enabled;
+        preview_appearance_settings();
         settings_state_.message.clear();
         settings_state_.message_error = false;
         break;
     case DashboardControl::SettingsVisual:
         if (!settings_mutable()) break;
         settings_state_.visual_enabled = !settings_state_.visual_enabled;
+        preview_appearance_settings();
         settings_state_.message.clear();
         settings_state_.message_error = false;
         break;
@@ -2094,13 +2910,91 @@ void AppWindow::activate_control(DashboardControl control, std::size_t index) {
             control == DashboardControl::SettingsThemeLight ? GuiTheme::Light : GuiTheme::Dark;
         if (settings_state_.theme != theme) {
             settings_state_.theme = theme;
-            // Preview the selected theme immediately; Save Settings persists it.
-            history_quality_.theme = theme;
+            preview_appearance_settings();
         }
         settings_state_.message.clear();
         settings_state_.message_error = false;
         break;
     }
+    case DashboardControl::SettingsSectionTab:
+        if (index < 4) {
+            settings_state_.section = static_cast<SettingsSection>(index);
+            settings_state_.focus = 0;
+        }
+        break;
+    case DashboardControl::SettingsNotificationSound:
+        if (index < 5 && settings_mutable()) {
+            auto& preference = notification_preference_at(settings_state_.notifications, index);
+            preference.sound = !preference.sound;
+            preview_appearance_settings();
+        }
+        break;
+    case DashboardControl::SettingsNotificationVisual:
+        if (index < 5 && settings_mutable()) {
+            auto& preference = notification_preference_at(settings_state_.notifications, index);
+            preference.visual = !preference.visual;
+            preview_appearance_settings();
+        }
+        break;
+    case DashboardControl::SettingsAccent:
+        if (index < 3 && settings_mutable()) {
+            settings_state_.accent = static_cast<GuiAccent>(index);
+            preview_appearance_settings();
+        }
+        break;
+    case DashboardControl::SettingsDensity:
+        if (index < 2 && settings_mutable()) {
+            settings_state_.density = static_cast<GuiDensity>(index);
+            preview_appearance_settings();
+        }
+        break;
+    case DashboardControl::SettingsSidebarLabels:
+        if (index < 2 && settings_mutable()) {
+            settings_state_.sidebar_labels = static_cast<GuiSidebarLabelBehavior>(index);
+            preview_appearance_settings();
+        }
+        break;
+    case DashboardControl::SettingsReducedMotion:
+        if (settings_mutable()) {
+            settings_state_.reduced_motion = !settings_state_.reduced_motion;
+            preview_appearance_settings();
+        }
+        break;
+    case DashboardControl::SettingsHistoryRange:
+        if (index < 4 && settings_mutable()) {
+            settings_state_.default_history_range = static_cast<GuiHistoryRange>(index);
+            const auto to_history_range = [](GuiHistoryRange range) {
+                switch (range) {
+                case GuiHistoryRange::Last24Hours: return HistoryRangePreset::Last24Hours;
+                case GuiHistoryRange::Last7Days: return HistoryRangePreset::Last7Days;
+                case GuiHistoryRange::Last30Days: return HistoryRangePreset::Last30Days;
+                case GuiHistoryRange::All: return HistoryRangePreset::All;
+                }
+                return HistoryRangePreset::Last7Days;
+            };
+            history_quality_.history_range = to_history_range(settings_state_.default_history_range);
+            history_quality_.history_offset = 0;
+            if (history_quality_.view == DashboardViewMode::History) request_history(0);
+        }
+        break;
+    case DashboardControl::SettingsChartGrid:
+        if (settings_mutable()) {
+            settings_state_.chart_grid = !settings_state_.chart_grid;
+            preview_appearance_settings();
+        }
+        break;
+    case DashboardControl::SettingsChartLegend:
+        if (settings_mutable()) {
+            settings_state_.chart_legend = !settings_state_.chart_legend;
+            preview_appearance_settings();
+        }
+        break;
+    case DashboardControl::SettingsChartDisabledTargets:
+        if (settings_mutable()) {
+            settings_state_.chart_disabled_targets = !settings_state_.chart_disabled_targets;
+            preview_appearance_settings();
+        }
+        break;
     case DashboardControl::SettingsDefaults: {
         if (!settings_mutable()) break;
         GuiSettings defaults = default_gui_settings();
@@ -2122,6 +3016,91 @@ void AppWindow::activate_control(DashboardControl control, std::size_t index) {
         break;
     case DashboardControl::DnsFlush:
         request_dns_flush();
+        break;
+    case DashboardControl::DnsBenchmarkOpen:
+        open_dns_benchmark();
+        break;
+    case DashboardControl::DnsCatalogTest:
+        begin_dns_benchmark(DnsBenchmarkScope::Individual, index);
+        break;
+    case DashboardControl::DnsBenchmarkDuration5:
+        if (!ui_state_.dns.benchmark.running) {
+            ui_state_.dns.benchmark.duration_preset = DnsBenchmarkDurationPreset::FiveSeconds;
+            ui_state_.dns.benchmark.custom_duration_focus = false;
+            ui_state_.dns.benchmark.error.clear();
+        }
+        break;
+    case DashboardControl::DnsBenchmarkDuration10:
+        if (!ui_state_.dns.benchmark.running) {
+            ui_state_.dns.benchmark.duration_preset = DnsBenchmarkDurationPreset::TenSeconds;
+            ui_state_.dns.benchmark.custom_duration_focus = false;
+            ui_state_.dns.benchmark.error.clear();
+        }
+        break;
+    case DashboardControl::DnsBenchmarkDurationCustom:
+        if (!ui_state_.dns.benchmark.running) {
+            ui_state_.dns.benchmark.duration_preset = DnsBenchmarkDurationPreset::Custom;
+            ui_state_.dns.benchmark.custom_duration_focus = true;
+            ui_state_.dns.benchmark.error.clear();
+        }
+        break;
+    case DashboardControl::DnsBenchmarkCustomDuration:
+        if (!ui_state_.dns.benchmark.running) {
+            ui_state_.dns.benchmark.custom_duration_focus = true;
+            ui_state_.dns.search_focus = false;
+            ui_state_.dns.form.focus = 0;
+        }
+        break;
+    case DashboardControl::DnsBenchmarkConcurrencyDown:
+        if (!ui_state_.dns.benchmark.running) {
+            ui_state_.dns.benchmark.concurrency =
+                dns_benchmark_step_concurrency(ui_state_.dns.benchmark.concurrency, false);
+        }
+        break;
+    case DashboardControl::DnsBenchmarkConcurrencyUp:
+        if (!ui_state_.dns.benchmark.running) {
+            ui_state_.dns.benchmark.concurrency =
+                dns_benchmark_step_concurrency(ui_state_.dns.benchmark.concurrency, true);
+        }
+        break;
+    case DashboardControl::DnsBenchmarkIcmpToggle:
+        if (!ui_state_.dns.benchmark.running) {
+            ui_state_.dns.benchmark.icmp_enabled = !ui_state_.dns.benchmark.icmp_enabled;
+        }
+        break;
+    case DashboardControl::DnsBenchmarkTestAll:
+        begin_dns_benchmark(DnsBenchmarkScope::All);
+        break;
+    case DashboardControl::DnsBenchmarkTestSelected:
+        begin_dns_benchmark(DnsBenchmarkScope::Selected);
+        break;
+    case DashboardControl::DnsBenchmarkTestIndividual:
+        begin_dns_benchmark(DnsBenchmarkScope::Individual);
+        break;
+    case DashboardControl::DnsBenchmarkCancel:
+        cancel_dns_benchmark();
+        break;
+    case DashboardControl::DnsBenchmarkClose:
+        close_dns_benchmark();
+        break;
+    case DashboardControl::DnsBenchmarkResultsPrev:
+    case DashboardControl::DnsBenchmarkResultsNext: {
+        float width_dip = 0.0f;
+        float height_dip = 0.0f;
+        client_size_dip(width_dip, height_dip);
+        const DnsScrollInfo info = view_.dns_benchmark_scroll_info(width_dip, height_dip, ui_state_);
+        const std::size_t page = std::max<std::size_t>(1, info.visible_rows);
+        std::size_t& scroll = ui_state_.dns.benchmark.result_scroll;
+        if (control == DashboardControl::DnsBenchmarkResultsPrev) {
+            scroll = scroll > page ? scroll - page : 0;
+        } else {
+            scroll = std::min(info.max_scroll, scroll + page);
+        }
+        ui_state_.dns.benchmark.custom_duration_focus = false;
+        break;
+    }
+    case DashboardControl::DnsBenchmarkResultsScrollbar:
+        // Mouse-down/drag handles the result scroll position.
         break;
     case DashboardControl::DnsAdapterSelector:
         if (!ui_state_.dns.operation_busy && !ui_state_.dns.adapters.empty()) {
@@ -2167,7 +3146,7 @@ void AppWindow::activate_control(DashboardControl control, std::size_t index) {
     case DashboardControl::DnsCatalogFilter:
         if (index <= static_cast<std::size_t>(DnsCatalogFilter::Custom)) {
             ui_state_.dns.category_filter = static_cast<DnsCatalogFilter>(index);
-            ui_state_.dns.catalog_page = 0;
+            ui_state_.dns.catalog_scroll = 0;
             ui_state_.dns.search_focus = false;
             rebuild_dns_catalog_view();
         }
@@ -2175,7 +3154,7 @@ void AppWindow::activate_control(DashboardControl control, std::size_t index) {
     case DashboardControl::DnsProtocolFilter:
         if (index <= static_cast<std::size_t>(DnsProtocolFilter::Ipv6)) {
             ui_state_.dns.protocol_filter = static_cast<DnsProtocolFilter>(index);
-            ui_state_.dns.catalog_page = 0;
+            ui_state_.dns.catalog_scroll = 0;
             ui_state_.dns.search_focus = false;
             rebuild_dns_catalog_view();
         }
@@ -2186,25 +3165,19 @@ void AppWindow::activate_control(DashboardControl control, std::size_t index) {
         break;
     case DashboardControl::DnsSearchClear:
         ui_state_.dns.search.clear();
-        ui_state_.dns.catalog_page = 0;
+        ui_state_.dns.catalog_scroll = 0;
         ui_state_.dns.search_focus = true;
         rebuild_dns_catalog_view();
         break;
     case DashboardControl::DnsCatalogRow:
         select_dns_catalog_entry(index);
         break;
-    case DashboardControl::DnsCatalogPrev:
-        if (ui_state_.dns.catalog_page > 0) --ui_state_.dns.catalog_page;
-        ui_state_.dns.search_focus = false;
+    case DashboardControl::DnsCatalogCopy:
+        copy_dns_selection();
         break;
-    case DashboardControl::DnsCatalogNext: {
-        const std::size_t total = ui_state_.dns.catalog_rows.size();
-        const std::size_t pages =
-            total == 0 ? 1 : (total + dns_catalog_page_size - 1) / dns_catalog_page_size;
-        if (ui_state_.dns.catalog_page + 1 < pages) ++ui_state_.dns.catalog_page;
-        ui_state_.dns.search_focus = false;
+    case DashboardControl::DnsCatalogScrollbar:
+        // Mouse-down/drag handles the scroll position.
         break;
-    }
     case DashboardControl::DnsCatalogAdd:
         begin_dns_form(false);
         break;
@@ -2294,12 +3267,14 @@ DashboardHit AppWindow::control_at(LPARAM lparam) const noexcept {
     const float width_dip = static_cast<float>(client.right - client.left) * 96.0f / dpi;
     const float height_dip = static_cast<float>(client.bottom - client.top) * 96.0f / dpi;
     return view_.hit_test(pixel_x * 96.0f / dpi, pixel_y * 96.0f / dpi, width_dip, height_dip,
-                          model_, ui_state_, history_quality_, targets_state_, settings_state_);
+                          model_, ui_state_, history_quality_, targets_state_, settings_state_,
+                          hot_control_);
 }
 
-void AppWindow::update_hover(DashboardControl control) {
-    if (control == hot_control_) return;
+void AppWindow::update_hover(DashboardControl control, std::size_t index) {
+    if (control == hot_control_ && index == ui_state_.hot_control_index) return;
     hot_control_ = control;
+    ui_state_.hot_control_index = index;
     if (animations_enabled_ && control != DashboardControl::None) {
         // Fade the hover state in on the newly hovered control.
         ui_state_.hover_blend = 0.0f;
@@ -2311,18 +3286,37 @@ void AppWindow::update_hover(DashboardControl control) {
 }
 
 void AppWindow::on_mouse_move(LPARAM lparam) {
+    if (ui_state_.dns.benchmark.result_scrollbar_dragging) {
+        const float dpi = static_cast<float>(dpi_ == 0 ? kFallbackDpi : dpi_);
+        const float y_dip = static_cast<float>(static_cast<short>(HIWORD(lparam))) * 96.0f / dpi;
+        set_dns_benchmark_scrollbar_from_y(y_dip);
+        return;
+    }
+    if (ui_state_.dns.catalog_scrollbar_dragging) {
+        const float dpi = static_cast<float>(dpi_ == 0 ? kFallbackDpi : dpi_);
+        const float y_dip = static_cast<float>(static_cast<short>(HIWORD(lparam))) * 96.0f / dpi;
+        set_dns_catalog_scrollbar_from_y(y_dip);
+        return;
+    }
     if (!tracking_mouse_ && hwnd_) {
-        TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, hwnd_, 0};
-        tracking_mouse_ = TrackMouseEvent(&track) != FALSE;
+        POINT cursor{};
+        RECT client{};
+        if (GetCursorPos(&cursor) && ScreenToClient(hwnd_, &cursor) && GetClientRect(hwnd_, &client) &&
+            cursor.x >= client.left && cursor.x < client.right && cursor.y >= client.top &&
+            cursor.y < client.bottom) {
+            TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, hwnd_, 0};
+            tracking_mouse_ = TrackMouseEvent(&track) != FALSE;
+        }
     }
     const DashboardHit hit = control_at(lparam);
     if (pressed_control_ != DashboardControl::None &&
         (hit.control != pressed_control_ || hit.index != pressed_index_)) {
         pressed_control_ = DashboardControl::None;
         pressed_index_ = 0;
+        ui_state_.pressed_control_index = 0;
         if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
     }
-    update_hover(hit.control);
+    update_hover(hit.control, hit.index);
 }
 
 void AppWindow::on_left_button_down(LPARAM lparam) {
@@ -2336,10 +3330,68 @@ void AppWindow::on_left_button_down(LPARAM lparam) {
         ui_state_.dns.adapter_dropdown_open = false;
         InvalidateRect(hwnd_, nullptr, FALSE);
     }
+    if (hit.control == DashboardControl::DnsBenchmarkResultsScrollbar) {
+        float width_dip = 0.0f;
+        float height_dip = 0.0f;
+        client_size_dip(width_dip, height_dip);
+        const float dpi = static_cast<float>(dpi_ == 0 ? kFallbackDpi : dpi_);
+        const float y_dip = static_cast<float>(static_cast<short>(HIWORD(lparam))) * 96.0f / dpi;
+        if (width_dip > 0.0f && height_dip > 0.0f) {
+            const DnsScrollInfo info = view_.dns_benchmark_scroll_info(width_dip, height_dip, ui_state_);
+            if (y_dip >= info.thumb.top && y_dip <= info.thumb.bottom) {
+                ui_state_.dns.benchmark.result_scrollbar_drag_offset = y_dip - info.thumb.top;
+            } else {
+                ui_state_.dns.benchmark.result_scrollbar_drag_offset =
+                    (info.thumb.bottom - info.thumb.top) * 0.5f;
+            }
+            ui_state_.dns.benchmark.result_scrollbar_dragging = true;
+            ui_state_.dns.benchmark.custom_duration_focus = false;
+            set_dns_benchmark_scrollbar_from_y(y_dip);
+        }
+        pressed_control_ = hit.control;
+        pressed_index_ = 0;
+        ui_state_.pressed_control_index = 0;
+        hot_control_ = hit.control;
+        ui_state_.hot_control_index = 0;
+        focused_control_ = hit.control;
+        focused_index_ = 0;
+        SetCapture(hwnd_);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    if (hit.control == DashboardControl::DnsCatalogScrollbar) {
+        float width_dip = 0.0f;
+        float height_dip = 0.0f;
+        client_size_dip(width_dip, height_dip);
+        const float dpi = static_cast<float>(dpi_ == 0 ? kFallbackDpi : dpi_);
+        const float y_dip = static_cast<float>(static_cast<short>(HIWORD(lparam))) * 96.0f / dpi;
+        if (width_dip > 0.0f && height_dip > 0.0f) {
+            const DnsScrollInfo info = view_.dns_scroll_info(width_dip, height_dip, ui_state_);
+            if (y_dip >= info.thumb.top && y_dip <= info.thumb.bottom) {
+                ui_state_.dns.catalog_scrollbar_drag_offset = y_dip - info.thumb.top;
+            } else {
+                ui_state_.dns.catalog_scrollbar_drag_offset = (info.thumb.bottom - info.thumb.top) * 0.5f;
+            }
+            ui_state_.dns.catalog_scrollbar_dragging = true;
+            set_dns_catalog_scrollbar_from_y(y_dip);
+        }
+        pressed_control_ = hit.control;
+        pressed_index_ = 0;
+        ui_state_.pressed_control_index = 0;
+        hot_control_ = hit.control;
+        ui_state_.hot_control_index = 0;
+        focused_control_ = DashboardControl::None;
+        focused_index_ = 0;
+        SetCapture(hwnd_);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
     if (hit.control == DashboardControl::None) return;
     pressed_control_ = hit.control;
     pressed_index_ = hit.index;
+    ui_state_.pressed_control_index = hit.index;
     hot_control_ = hit.control;
+    ui_state_.hot_control_index = hit.index;
     focused_control_ = DashboardControl::None;
     focused_index_ = 0;
     SetCapture(hwnd_);
@@ -2352,9 +3404,14 @@ void AppWindow::on_left_button_up(LPARAM lparam) {
     const std::size_t pressed_index = pressed_index_;
     pressed_control_ = DashboardControl::None;
     pressed_index_ = 0;
+    ui_state_.pressed_control_index = 0;
+    ui_state_.dns.catalog_scrollbar_dragging = false;
+    ui_state_.dns.catalog_scrollbar_drag_offset = 0.0f;
+    ui_state_.dns.benchmark.result_scrollbar_dragging = false;
+    ui_state_.dns.benchmark.result_scrollbar_drag_offset = 0.0f;
     if (GetCapture() == hwnd_) ReleaseCapture();
     const DashboardHit released_over = control_at(lparam);
-    update_hover(released_over.control);
+    update_hover(released_over.control, released_over.index);
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
     if (released_over.control != pressed || released_over.index != pressed_index || closing_) return;
 

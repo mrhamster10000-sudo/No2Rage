@@ -36,8 +36,10 @@ struct TargetPingHistory {
 // the latest snapshot, derives simple overall state, and keeps a bounded ping
 // sample history for every configured target so the live chart can show and
 // toggle all series independently. Duplicate or older sequenced snapshots are
-// ignored. A fresh monitoring run (the session restarts its runtime and
-// cycles) clears chart history.
+// ignored. Live target changes do not restart history: disabled targets retain
+// their samples, removal drops only that series, and unrelated series continue.
+// A fresh monitoring run (the session restarts its runtime and cycles) clears
+// chart history.
 class DashboardModel final {
 public:
     DashboardModel() = default;
@@ -66,7 +68,11 @@ public:
     // is retained across snapshots and monitoring runs until changed again.
     bool toggle_series_visibility(std::string_view target_id);
     void set_series_visible(std::string_view target_id, bool visible);
+    void set_series_visibility(std::map<std::string, bool, std::less<>> visibility);
     [[nodiscard]] bool series_visible(std::string_view target_id) const noexcept;
+    [[nodiscard]] const std::map<std::string, bool, std::less<>>& series_visibility() const noexcept {
+        return series_visibility_;
+    }
 
 private:
     MonitoringSnapshot snapshot_;

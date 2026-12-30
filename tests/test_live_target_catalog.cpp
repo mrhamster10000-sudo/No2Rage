@@ -84,6 +84,18 @@ void test_revisions_and_current_status() {
               !catalog.is_current("b", rev_b) && catalog.is_current("b", rev_b_edit),
           "edit must bump only the edited target revision");
 
+    // An identical edit is a successful no-op: neither revision nor generation
+    // changes, and an in-flight outcome for this exact definition stays current.
+    const auto before_noop = catalog.snapshot();
+    const auto unchanged_b = catalog.find("b");
+    check(unchanged_b.has_value(), "identical edit fixture missing");
+    const auto rev_b_noop = catalog.edit(*unchanged_b);
+    const auto after_noop = catalog.snapshot();
+    check(rev_b_noop == rev_b_edit && after_noop.generation == before_noop.generation &&
+              find_entry(after_noop, "b")->revision == rev_b_edit &&
+              catalog.is_current("b", rev_b_edit),
+          "identical edit changed revision/generation or invalidated the current definition");
+
     // Disabling invalidates in-flight outcomes; re-enabling uses a fresh revision.
     check(catalog.set_enabled("b", false), "disable failed");
     check(!catalog.is_current("b", rev_b_edit) && catalog.is_current("a", rev_a),

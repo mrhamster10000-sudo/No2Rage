@@ -1,11 +1,33 @@
 cmake_minimum_required(VERSION 3.20)
-project(MobinNetworkMonitor LANGUAGES C CXX)
+project(No2Rage VERSION 1.0.0 LANGUAGES C CXX)
 
 # The portable Windows package ships without a VC++ redistributable: link the
 # MSVC runtime and C++ standard library statically. Debug keeps the debug CRT.
 if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
+
+# One authoritative release version: the CMake project version generates both
+# the C++ version function and Windows executable version-info resources.
+set(MNM_GENERATED_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/include")
+if(WIN32)
+    enable_language(RC)
+endif()
+if(DEFINED PROJECT_VERSION_TWEAK AND NOT PROJECT_VERSION_TWEAK STREQUAL "")
+    set(MNM_PROJECT_VERSION_TWEAK "${PROJECT_VERSION_TWEAK}")
+else()
+    set(MNM_PROJECT_VERSION_TWEAK "0")
+endif()
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/version_config.h.in"
+    "${MNM_GENERATED_INCLUDE_DIR}/mnm/core/version_config.h"
+    @ONLY
+)
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/mnm_version_numbers.rc.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/mnm_version_numbers.rc"
+    @ONLY
+)
 
 # Upstream amalgamation is C; keep project C++ warning switches off this target.
 add_library(mnm_sqlite STATIC third_party/sqlite/sqlite3.c)
@@ -25,15 +47,24 @@ endif()
 
 find_package(Threads REQUIRED)
 add_library(mnm_core STATIC src/core/version.cpp src/core/probe.cpp src/core/target.cpp)
-target_include_directories(mnm_core PUBLIC include)
+target_include_directories(mnm_core PUBLIC include "${MNM_GENERATED_INCLUDE_DIR}")
 
 add_library(mnm_logging STATIC src/infrastructure/logging/logger.cpp)
 target_include_directories(mnm_logging PUBLIC include)
 target_link_libraries(mnm_logging PUBLIC Threads::Threads)
 
+add_library(mnm_dns_benchmark STATIC src/app/dns_benchmark.cpp)
+target_include_directories(mnm_dns_benchmark PUBLIC include)
+target_link_libraries(mnm_dns_benchmark PUBLIC Threads::Threads)
+if(WIN32)
+    target_sources(mnm_dns_benchmark PRIVATE src/infrastructure/windows_dns_query.cpp)
+    target_link_libraries(mnm_dns_benchmark PRIVATE iphlpapi ws2_32)
+endif()
+
 add_library(mnm_application STATIC src/app/application.cpp src/app/live_target_catalog.cpp src/app/probe_runner.cpp src/app/monitor.cpp src/app/monitoring_statistics.cpp src/app/monitoring_display.cpp src/app/alert_engine.cpp src/app/diagnostics_engine.cpp src/app/quality_analysis.cpp src/app/monitoring_session.cpp src/app/history_service.cpp src/app/dashboard_model.cpp src/app/alert_diagnostics_model.cpp src/app/quality_presentation.cpp src/app/history_quality_controller.cpp src/app/gui_settings.cpp src/app/live_presentation.cpp src/app/connection_info.cpp src/app/connection_info_controller.cpp src/app/flag_pack.cpp src/app/json_lite.cpp src/app/dns_address.cpp src/app/dns_catalog.cpp src/app/dns_manager.cpp src/app/dns_controller.cpp)
 target_include_directories(mnm_application PUBLIC include)
 target_link_libraries(mnm_application PRIVATE mnm_core mnm_logging)
+target_link_libraries(mnm_application PUBLIC mnm_dns_benchmark)
 
 if(WIN32)
     add_library(mnm_icmp STATIC src/infrastructure/windows_icmp_probe.cpp)
@@ -41,12 +72,17 @@ if(WIN32)
     target_link_libraries(mnm_application PRIVATE mnm_icmp user32)
 endif()
 
-add_library(mnm_storage STATIC src/infrastructure/sqlite_cycle_sink.cpp src/infrastructure/instance_lock.cpp src/infrastructure/history_reader.cpp)
+add_library(mnm_storage STATIC src/infrastructure/sqlite_cycle_sink.cpp src/infrastructure/instance_lock.cpp src/infrastructure/history_reader.cpp src/infrastructure/data_migration.cpp)
 target_link_libraries(mnm_storage PUBLIC mnm_core PRIVATE mnm_sqlite)
 target_link_libraries(mnm_application PRIVATE mnm_storage)
 
 add_executable(mnm_app src/main.cpp)
 target_link_libraries(mnm_app PRIVATE mnm_application)
+set_target_properties(mnm_app PROPERTIES OUTPUT_NAME "No2Rage-cli")
+if(WIN32)
+    target_sources(mnm_app PRIVATE src/cli/version.rc)
+    target_include_directories(mnm_app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+endif()
 
 if(WIN32)
     enable_language(RC)
@@ -62,7 +98,8 @@ if(WIN32)
         src/infrastructure/windows_dns.cpp
         src/ui/win32/resources.rc
     )
-    target_include_directories(mnm_gui_app PRIVATE src/ui/win32)
+    target_include_directories(mnm_gui_app PRIVATE src/ui/win32 "${CMAKE_CURRENT_BINARY_DIR}")
+    set_target_properties(mnm_gui_app PROPERTIES OUTPUT_NAME "No2Rage")
     target_compile_definitions(mnm_gui_app PRIVATE
         UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00 WINVER=0x0A00
     )
@@ -85,6 +122,7 @@ if(WIN32 AND MSVC)
     add_custom_target(package_windows
         COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/scripts/package_windows.ps1"
                 -BuildDir "${CMAKE_BINARY_DIR}" -Config Release -SourceDir "${CMAKE_CURRENT_SOURCE_DIR}"
+                -AppVersion "${PROJECT_VERSION}"
         DEPENDS mnm_gui_app mnm_app
         COMMENT "Packaging portable Windows x64 Release ZIP (dist/)"
         VERBATIM
@@ -94,9 +132,22 @@ if(WIN32 AND MSVC)
     #   cmake --build build --config Release --target standalone_exe
     add_custom_target(standalone_exe
         COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_SOURCE_DIR}/dist"
-        COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:mnm_gui_app>" "${CMAKE_CURRENT_SOURCE_DIR}/dist/MOBIN-Network-Monitor.exe"
+        COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:mnm_gui_app>" "${CMAKE_CURRENT_SOURCE_DIR}/dist/No2Rage.exe"
         DEPENDS mnm_gui_app
-        COMMENT "Staging standalone Windows x64 GUI (dist/MOBIN-Network-Monitor.exe)"
+        COMMENT "Staging standalone Windows x64 GUI (dist/No2Rage.exe)"
+        VERBATIM
+    )
+
+    # Build the single-file v1 installer:
+    #   cmake --build build --config Release --target package_installer
+    # Inno Setup is detected automatically by scripts/build_installer.ps1.
+    add_custom_target(package_installer
+        COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_installer.ps1"
+                -BuildDir "${CMAKE_BINARY_DIR}/$<CONFIG>" -Config "$<CONFIG>"
+                -SourceDir "${CMAKE_CURRENT_SOURCE_DIR}" -OutDir "${CMAKE_CURRENT_SOURCE_DIR}/dist"
+                -AppVersion "${PROJECT_VERSION}"
+        DEPENDS mnm_gui_app mnm_app
+        COMMENT "Building single-file Windows x64 No2Rage installer (dist/)"
         VERBATIM
     )
 endif()

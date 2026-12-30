@@ -501,6 +501,46 @@ void test_targets_truncated_and_owner_passthrough() {
     }
     controller.stop();
 }
+
+void test_target_history_filter() {
+    auto owned = std::make_unique<FakeSource>();
+    FakeSource& source = *owned;
+    const auto anchor = utc(16, 12);
+    source.samples.push_back(sample("a", anchor, ProbeStatus::Success, 10ms));
+    source.samples.push_back(sample("a", anchor - 1min, ProbeStatus::Timeout, std::nullopt));
+    source.samples.push_back(sample("b", anchor - 2min, ProbeStatus::Success, 30ms));
+    source.samples.push_back(sample("b", anchor - 3min, ProbeStatus::Error, std::nullopt));
+
+    HistoryQualityController controller(std::move(owned));
+    const auto filtered_generation = controller.request_history(HistoryRangePreset::Last24Hours, 0, 0, "a");
+    HistoryViewData filtered;
+    check(controller.wait_take_history(filtered, 5000ms), "target history result timeout");
+    check(filtered.generation == filtered_generation && filtered.error.empty() && !filtered.cancelled &&
+              filtered.target_id == "a",
+          "target history metadata mismatch");
+    check(filtered.samples_scanned == 2 && filtered.chart.latency_series.size() == 1 &&
+              filtered.chart.latency_series[0].target_id == "a",
+          "target filter did not isolate the requested latency series");
+    std::uint64_t filtered_attempts = 0;
+    std::uint64_t filtered_losses = 0;
+    for (std::size_t i = 0; i < filtered.chart.attempts.size(); ++i) {
+        filtered_attempts += filtered.chart.attempts[i];
+        if (filtered.chart.attempts[i] > 0) {
+            filtered_losses += static_cast<std::uint64_t>(
+                filtered.chart.packet_loss_percent[i] * filtered.chart.attempts[i] / 100.0 + 0.5);
+        }
+    }
+    check(filtered_attempts == 2 && filtered_losses == 1,
+          "target filter did not isolate attempts and packet loss");
+
+    const auto all_generation = controller.request_history(HistoryRangePreset::Last24Hours, 0);
+    HistoryViewData all;
+    check(controller.wait_take_history(all, 5000ms), "all-target history result timeout");
+    check(all.generation == all_generation && all.error.empty() && all.target_id.empty() &&
+              all.samples_scanned == 4 && all.chart.latency_series.size() == 2,
+          "default history behavior changed when target_id was omitted");
+    controller.stop();
+}
 }
 
 int main() {
@@ -510,6 +550,7 @@ int main() {
         test_quality_presentation_and_streaming_accumulator();
         test_real_reader_sessions_bounds_and_read_only_controller();
         test_targets_truncated_and_owner_passthrough();
+        test_target_history_filter();
     } catch (const std::exception& error) {
         std::cerr << "history quality test failed: " << error.what() << '\n';
         return 1;

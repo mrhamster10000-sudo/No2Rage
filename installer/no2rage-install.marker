@@ -1,0 +1,3 @@
+No2Rage per-machine installation marker.
+The No2Rage GUI uses this file to keep settings, monitoring history, DNS files, and elevation-operation files under %LOCALAPPDATA%\No2Rage instead of the protected installation directory.
+Do not delete this file manually unless converting the installation to a portable layout.

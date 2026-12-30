@@ -37,6 +37,20 @@ struct ConnectionInfoUiState {
     std::chrono::system_clock::time_point last_success{};
 };
 
+enum class NotificationKind { Monitoring, Target, Alert, Diagnostic };
+enum class NotificationSeverity { Info, Success, Warning, Critical };
+
+// UI-only notification row. Core alert and diagnostic models remain the source
+// of truth; this presentation type also carries observed monitoring/target
+// transitions that do not have a persistent core event type.
+struct NotificationUi {
+    NotificationKind kind = NotificationKind::Monitoring;
+    NotificationSeverity severity = NotificationSeverity::Info;
+    std::wstring title;
+    std::wstring detail;
+    std::chrono::system_clock::time_point observed_at{};
+};
+
 struct DashboardUiState {
     bool host_ready = false;
     bool host_running = false;
@@ -56,16 +70,25 @@ struct DashboardUiState {
     float view_slide = 0.0f;
     float state_pulse = 0.0f;
     float hover_blend = 1.0f;
+    std::size_t hot_control_index = 0;
+    std::size_t pressed_control_index = 0;
     // Per-target expanded detail rows on the Live view.
     LiveRowExpansionModel live_rows;
     // Current page of the wrapped, paged Live chart legend.
     std::size_t chart_legend_page = 0;
     // Persisted per-target chart colors mirrored from applied settings.
     std::map<std::string, std::uint32_t, std::less<>> target_colors;
+    GuiAccent accent = GuiAccent::Red;
+    GuiDensity density = GuiDensity::Comfortable;
+    GuiSidebarLabelBehavior sidebar_labels = GuiSidebarLabelBehavior::OnHover;
+    bool reduced_motion = false;
+    bool show_disabled_target_series = true;
     // Public connection card on the Live view (async lookup, manual refresh).
     ConnectionInfoUiState connection;
     // DNS manager page state (catalog, adapter selection, apply/flush states).
     DnsUiState dns;
+    // Bounded, newest-first UI-observed monitoring and target transitions.
+    std::vector<NotificationUi> notifications;
 };
 
 enum class DashboardViewMode { Live, History, Quality, Targets, Dns, Settings };
@@ -81,6 +104,13 @@ struct HistoryQualityUiState {
     bool quality_loading = false;
     // Live SQLite session owned by this process; only this row may be Active.
     std::int64_t current_session_id = 0;
+    // Optional stored-history target selected from the Targets page. Empty keeps
+    // the existing all-target history behavior unchanged.
+    std::string history_target_id;
+    std::wstring history_target_label;
+    bool chart_grid = true;
+    bool chart_legend = true;
+    bool chart_disabled_targets = true;
     // Theme used for rendering; previews the Settings selection.
     GuiTheme theme = GuiTheme::Dark;
 };
@@ -99,12 +129,24 @@ struct TargetsUiState {
     bool message_error = false;
 };
 
+enum class SettingsSection { Monitoring, Notifications, Appearance, Charts };
+
 struct SettingsUiState {
+    SettingsSection section = SettingsSection::Monitoring;
     std::wstring interval_text = L"1000";
     std::wstring timeout_text = L"1000";
     bool sound_enabled = true;
     bool visual_enabled = true;
     GuiTheme theme = GuiTheme::Dark;
+    GuiNotificationPreferences notifications;
+    GuiAccent accent = GuiAccent::Red;
+    GuiDensity density = GuiDensity::Comfortable;
+    GuiSidebarLabelBehavior sidebar_labels = GuiSidebarLabelBehavior::OnHover;
+    bool reduced_motion = false;
+    GuiHistoryRange default_history_range = GuiHistoryRange::Last7Days;
+    bool chart_grid = true;
+    bool chart_legend = true;
+    bool chart_disabled_targets = true;
     // 0 = none, 1 = interval field, 2 = timeout field.
     int focus = 0;
     bool busy = false;
@@ -148,6 +190,8 @@ enum class DashboardControl {
     TargetEnabled,
     TargetColorDefault,
     TargetColor,
+    TargetHistory,
+    HistoryTargetClear,
     SettingsFieldInterval,
     SettingsFieldTimeout,
     SettingsSound,
@@ -156,6 +200,17 @@ enum class DashboardControl {
     SettingsThemeLight,
     SettingsDefaults,
     SettingsSave,
+    SettingsSectionTab,
+    SettingsNotificationSound,
+    SettingsNotificationVisual,
+    SettingsAccent,
+    SettingsDensity,
+    SettingsSidebarLabels,
+    SettingsReducedMotion,
+    SettingsHistoryRange,
+    SettingsChartGrid,
+    SettingsChartLegend,
+    SettingsChartDisabledTargets,
     DnsAdapterSelector,
     DnsAdapterRow,
     DnsAdapterListPrev,
@@ -163,6 +218,23 @@ enum class DashboardControl {
     DnsRefreshAdapters,
     DnsRestorePrevious,
     DnsFlush,
+    DnsBenchmarkOpen,
+    DnsCatalogTest,
+    DnsBenchmarkDuration5,
+    DnsBenchmarkDuration10,
+    DnsBenchmarkDurationCustom,
+    DnsBenchmarkCustomDuration,
+    DnsBenchmarkConcurrencyDown,
+    DnsBenchmarkConcurrencyUp,
+    DnsBenchmarkIcmpToggle,
+    DnsBenchmarkTestAll,
+    DnsBenchmarkTestSelected,
+    DnsBenchmarkTestIndividual,
+    DnsBenchmarkCancel,
+    DnsBenchmarkClose,
+    DnsBenchmarkResultsPrev,
+    DnsBenchmarkResultsNext,
+    DnsBenchmarkResultsScrollbar,
     DnsCatalogFilter,
     DnsProtocolFilter,
     DnsSearchField,
@@ -170,6 +242,8 @@ enum class DashboardControl {
     DnsCatalogRow,
     DnsCatalogPrev,
     DnsCatalogNext,
+    DnsCatalogScrollbar,
+    DnsCatalogCopy,
     DnsCatalogAdd,
     DnsCatalogEdit,
     DnsCatalogDelete,
@@ -193,6 +267,14 @@ enum class DashboardControl {
 struct DashboardHit {
     DashboardControl control = DashboardControl::None;
     std::size_t index = 0;
+};
+
+struct DnsScrollInfo {
+    D2D1_RECT_F viewport{};
+    D2D1_RECT_F track{};
+    D2D1_RECT_F thumb{};
+    std::size_t visible_rows = 0;
+    std::size_t max_scroll = 0;
 };
 
 // Owns DPI-independent DirectWrite text formats and renders the dashboard
@@ -224,7 +306,8 @@ public:
                                         const DashboardUiState& ui,
                                         const HistoryQualityUiState& history_quality,
                                         const TargetsUiState& targets,
-                                        const SettingsUiState& settings) const noexcept;
+                                        const SettingsUiState& settings,
+                                        DashboardControl current_hot = DashboardControl::None) const noexcept;
 
     // Returns enabled controls in visual Tab order for the current view.
     [[nodiscard]] std::vector<DashboardHit> focusable_controls(
@@ -238,7 +321,13 @@ public:
         float width_dip, float height_dip, const DashboardModel& model,
         const DashboardUiState& ui) const noexcept;
 
+    [[nodiscard]] DnsScrollInfo dns_scroll_info(float width_dip, float height_dip,
+                                                const DashboardUiState& ui) const noexcept;
+    [[nodiscard]] DnsScrollInfo dns_benchmark_scroll_info(
+        float width_dip, float height_dip, const DashboardUiState& ui) const noexcept;
+
 private:
+    IDWriteFactory* dwrite_factory_ = nullptr;  // Non-owning; owned by GraphicsResources.
     IDWriteTextFormat* brand_format_ = nullptr;
     IDWriteTextFormat* status_value_format_ = nullptr;
     IDWriteTextFormat* kpi_value_format_ = nullptr;
@@ -255,5 +344,6 @@ private:
     IDWriteTextFormat* pill_format_ = nullptr;
     IDWriteTextFormat* center_format_ = nullptr;
     IDWriteTextFormat* input_format_ = nullptr;
+    IDWriteTextFormat* tooltip_format_ = nullptr;
 };
 }  // namespace mnm::ui::win32

@@ -227,6 +227,52 @@ void test_diagnostics_active_cleared_bounds_and_change_detection() {
           "removed finding state mismatch");
 }
 
+void test_live_settings_snapshot_preserves_diagnostics_and_alert_feed() {
+    AlertDiagnosticsModel model{4, 2};
+    const auto received = std::chrono::system_clock::time_point{std::chrono::seconds{100}};
+    check(model.record_alert(notice(1, AlertType::ConsecutiveTimeouts), received) &&
+              model.add_dropped_alerts(1),
+          "live settings alert feed fixture rejected");
+    const auto active = finding(DiagnosticCategory::TargetConnectivity, "a", "Alpha",
+                                 DiagnosticSeverity::Warning, DiagnosticBasis::Confirmed,
+                                 DiagnosticState::Active, "Confirmed: two failed probes.", 1, 2);
+    const auto cleared = finding(DiagnosticCategory::HighJitter, "c", "Gamma",
+                                  DiagnosticSeverity::Info, DiagnosticBasis::Probable,
+                                  DiagnosticState::Cleared, "Probable: elevated jitter.", 1, 2);
+    auto initial = snapshot(1, 7, MonitoringRunState::Running, 2, {active, cleared});
+    check(model.apply_snapshot(initial), "initial live diagnostics snapshot rejected");
+
+    // set_alert_config publishes a newer running snapshot with the same session
+    // and cycle count. Configuration-only updates must not resemble a new run.
+    auto settings_update = initial;
+    settings_update.sequence = 2;
+    settings_update.total_alerts = 1;
+    settings_update.notification_failures = 1;
+    check(!model.apply_snapshot(settings_update),
+          "settings-only snapshot unexpectedly changed displayed diagnostics");
+    check(model.active_diagnostics().size() == 1 &&
+              model.active_diagnostics()[0].scope_id == "a" &&
+              model.active_diagnostics()[0].state == DiagnosticState::Active &&
+              model.active_diagnostics()[0].explanation == active.explanation &&
+              model.cleared_diagnostics().size() == 1 &&
+              model.cleared_diagnostics()[0].scope_id == "c" &&
+              model.cleared_diagnostics()[0].state == DiagnosticState::Cleared &&
+              model.alerts().size() == 1 && model.alerts()[0].notice.sequence == 1 &&
+              model.alerts()[0].received_utc == received && model.total_alerts_received() == 1 &&
+              model.dropped_alerts() == 1 && model.trimmed_alerts() == 0,
+          "live settings snapshot cleared diagnostics, alert history, or counters");
+
+    check(model.record_alert(notice(2, AlertType::ConnectionRecovery, "b", "Beta (b) 192.0.2.2",
+                                    "Beta (b) 192.0.2.2: connection recovered"),
+                             received + 1s),
+          "post-settings alert was not accepted");
+    const auto next_cycle = snapshot(3, 7, MonitoringRunState::Running, 3, {active, cleared});
+    check(!model.apply_snapshot(next_cycle) && model.alerts().size() == 2 &&
+              model.alerts()[0].notice.sequence == 1 && model.alerts()[1].notice.sequence == 2 &&
+              model.active_diagnostics().size() == 1 && model.cleared_diagnostics().size() == 1,
+          "live settings update disrupted subsequent cycle diagnostics or alert ordering");
+}
+
 void test_diagnostics_new_run_and_stop() {
     AlertDiagnosticsModel model;
     const auto active = finding(DiagnosticCategory::SimultaneousFailures, "", "Enabled targets",
@@ -279,6 +325,7 @@ int main() {
         test_alert_feed_state_and_overflow_counts();
         test_mailbox_alert_delivery_into_queue();
         test_diagnostics_active_cleared_bounds_and_change_detection();
+        test_live_settings_snapshot_preserves_diagnostics_and_alert_feed();
         test_diagnostics_new_run_and_stop();
     } catch (const std::exception& error) {
         std::cerr << "alert diagnostics model test failed: " << error.what() << '\n';

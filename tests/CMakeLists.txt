@@ -3,11 +3,23 @@ if(WIN32)
     target_include_directories(mnm_icmp_tests PRIVATE ../src/infrastructure)
     target_link_libraries(mnm_icmp_tests PRIVATE mnm_icmp)
     add_test(NAME mnm.windows_icmp COMMAND mnm_icmp_tests)
+
+    add_executable(mnm_windows_dns_tests test_windows_dns.cpp ../src/infrastructure/windows_dns.cpp)
+    target_include_directories(mnm_windows_dns_tests PRIVATE ../src/infrastructure)
+    target_compile_definitions(mnm_windows_dns_tests PRIVATE
+        UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00 WINVER=0x0A00
+    )
+    target_link_libraries(mnm_windows_dns_tests PRIVATE mnm_application mnm_core ole32 shell32 advapi32 iphlpapi ws2_32)
+    add_test(NAME mnm.windows_dns COMMAND mnm_windows_dns_tests)
 endif()
 
 add_executable(mnm_storage_tests test_storage.cpp)
 target_link_libraries(mnm_storage_tests PRIVATE mnm_storage mnm_sqlite)
 add_test(NAME mnm.storage COMMAND mnm_storage_tests)
+
+add_executable(mnm_data_migration_tests test_data_migration.cpp)
+target_link_libraries(mnm_data_migration_tests PRIVATE mnm_application mnm_storage mnm_core mnm_sqlite)
+add_test(NAME mnm.data_migration COMMAND mnm_data_migration_tests)
 
 add_executable(mnm_integration_tests test_integration.cpp)
 target_link_libraries(mnm_integration_tests PRIVATE mnm_storage mnm_application mnm_core mnm_sqlite)
@@ -88,6 +100,10 @@ add_test(NAME mnm.dns_manager COMMAND mnm_dns_manager_tests)
 add_executable(mnm_dns_controller_tests test_dns_controller.cpp)
 target_link_libraries(mnm_dns_controller_tests PRIVATE mnm_application mnm_core)
 add_test(NAME mnm.dns_controller COMMAND mnm_dns_controller_tests)
+
+add_executable(mnm_dns_benchmark_tests test_dns_benchmark.cpp)
+target_link_libraries(mnm_dns_benchmark_tests PRIVATE mnm_dns_benchmark)
+add_test(NAME mnm.dns_benchmark COMMAND mnm_dns_benchmark_tests)
 
 add_executable(mnm_target_tests test_target.cpp)
 target_link_libraries(mnm_target_tests PRIVATE mnm_core)

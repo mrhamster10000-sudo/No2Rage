@@ -144,6 +144,7 @@ struct ProtocolState {
     bool fail_reads = false;
     bool fail_readback_once = false;
     bool mismatch_readback_once = false;
+    bool report_success_without_applying = false;
     std::optional<DnsServerConfig> mismatch_config;
     bool pending_confirmation = false;
     int read_count = 0;
@@ -207,7 +208,7 @@ public:
             state.write_results.pop_front();
         }
         if (result.ok) {
-            state.config = config;
+            if (!state.report_success_without_applying) state.config = config;
             state.pending_confirmation = true;
         }
         return result;
@@ -224,7 +225,7 @@ public:
             state.elevated_write_results.pop_front();
         }
         if (result.ok) {
-            state.config = config;
+            if (!state.report_success_without_applying) state.config = config;
             state.pending_confirmation = true;
         }
         return result;
@@ -581,6 +582,27 @@ void test_ipv4_apply_success() {
           "successful direct apply must use one timestamp and no elevation");
 }
 
+void test_noop_apply_skips_write_and_elevation() {
+    MemoryDnsSystem system;
+    system.set_config(adapter_guid, DnsProtocol::Ipv4,
+                      static_servers(DnsProtocol::Ipv4, {"8.8.8.8"}));
+    DnsRollbackStore rollback;
+    FakeElevationRunner elevation(&system);
+    ManualClock clock;
+    const DnsApplyPlan plan =
+        apply_plan({change(DnsProtocol::Ipv4, static_servers(DnsProtocol::Ipv4, {"8.8.8.8"}))});
+    const DnsApplyReport report =
+        apply_dns_plan(system, &elevation, &rollback, plan, true, clock.callback());
+    check(report.ok && outcome(report, DnsProtocol::Ipv4).status == DnsApplyOutcomeStatus::Applied &&
+              outcome(report, DnsProtocol::Ipv4).confirmed,
+          "matching DNS configuration must report an applied no-op");
+    check(system.read_calls.size() == 1 && system.write_calls.empty() &&
+              elevation.write_calls == 0 && !report.elevation_requested,
+          "matching DNS configuration must not write or request elevation");
+    check(rollback.empty() && clock.calls == 0,
+          "matching DNS configuration must not create rollback data or use a timestamp");
+}
+
 void test_ipv6_automatic_reset() {
     MemoryDnsSystem system;
     system.set_config(adapter_guid, DnsProtocol::Ipv6,
@@ -891,6 +913,166 @@ void test_restore_previous_dns() {
     }
 }
 
+void test_restore_noop_and_cancellation() {
+    // Both saved configurations already match: no write, no elevation, and the
+    // records are still retired as successfully restored.
+    {
+        MemoryDnsSystem system;
+        system.set_config(adapter_guid, DnsProtocol::Ipv4, automatic(DnsProtocol::Ipv4));
+        system.set_automatic_display_servers(adapter_guid, DnsProtocol::Ipv4, {"192.168.1.1"});
+        system.set_config(adapter_guid, DnsProtocol::Ipv6,
+                          static_servers(DnsProtocol::Ipv6, {"2001:db8::1", "2001:db8::2"}));
+        DnsRollbackStore rollback;
+        rollback.put(rollback_record(adapter_guid, DnsProtocol::Ipv4,
+                                     automatic(DnsProtocol::Ipv4, {"10.0.0.1"}), 10));
+        rollback.put(rollback_record(adapter_guid, DnsProtocol::Ipv6,
+                                     static_servers(DnsProtocol::Ipv6,
+                                                    {"2001:db8::2", "2001:0DB8::1"}),
+                                     20));
+        FakeElevationRunner elevation(&system);
+        const DnsApplyReport report =
+            restore_previous_dns(system, &elevation, rollback, adapter_guid, true);
+        check(report.ok && report.outcomes.size() == 2 && rollback.empty(),
+              "matching restore must succeed without writes and erase its records");
+        check(system.write_calls.empty() && elevation.write_calls == 0 &&
+                  !report.elevation_requested && !report.elevation_cancelled,
+              "matching restore must not write or request elevation");
+        check(outcome(report, DnsProtocol::Ipv4).confirmed &&
+                  outcome(report, DnsProtocol::Ipv6).confirmed &&
+                  contains(outcome(report, DnsProtocol::Ipv4).message, "already active") &&
+                  contains(outcome(report, DnsProtocol::Ipv4).message,
+                           "no write or elevation was required") &&
+                  contains(outcome(report, DnsProtocol::Ipv6).message, "already active"),
+              "matching restore must report honest confirmed no-op outcomes");
+    }
+    // One protocol already matches: only the differing protocol is written.
+    {
+        MemoryDnsSystem system;
+        system.set_config(adapter_guid, DnsProtocol::Ipv4, automatic(DnsProtocol::Ipv4));
+        system.set_config(adapter_guid, DnsProtocol::Ipv6,
+                          static_servers(DnsProtocol::Ipv6, {"2001:4860:4860::8888"}));
+        DnsRollbackStore rollback;
+        rollback.put(rollback_record(adapter_guid, DnsProtocol::Ipv4,
+                                     automatic(DnsProtocol::Ipv4), 10));
+        rollback.put(rollback_record(adapter_guid, DnsProtocol::Ipv6,
+                                     static_servers(DnsProtocol::Ipv6, {"2001:db8::1"}), 20));
+        const DnsApplyReport report =
+            restore_previous_dns(system, nullptr, rollback, adapter_guid, false);
+        check(report.ok && rollback.empty() && system.write_calls.size() == 1 &&
+                  system.write_calls[0].config.protocol == DnsProtocol::Ipv6,
+              "only the non-matching protocol may be written during restore");
+        check(contains(outcome(report, DnsProtocol::Ipv4).message, "already active") &&
+                  contains(outcome(report, DnsProtocol::Ipv6).message, "restored and confirmed"),
+              "mixed restore must report one no-op and one confirmed write");
+    }
+    // An unreadable current configuration must fall back to a real write, not
+    // be mistaken for an already-active configuration.
+    {
+        MemoryDnsSystem system;
+        system.set_config(adapter_guid, DnsProtocol::Ipv4,
+                          static_servers(DnsProtocol::Ipv4, {"192.0.2.1"}));
+        system.state_for(protocol_key(adapter_guid, DnsProtocol::Ipv4)).fail_reads = true;
+        DnsRollbackStore rollback;
+        rollback.put(rollback_record(adapter_guid, DnsProtocol::Ipv4,
+                                     static_servers(DnsProtocol::Ipv4, {"192.0.2.1"}), 10));
+        const DnsApplyReport report =
+            restore_previous_dns(system, nullptr, rollback, adapter_guid, false);
+        check(report.ok && system.write_calls.size() == 1 && rollback.empty(),
+              "failed pre-restore read must still use the normal write-and-confirm path");
+        check(!contains(outcome(report, DnsProtocol::Ipv4).message, "already active") &&
+                  contains(outcome(report, DnsProtocol::Ipv4).message, "restored and confirmed"),
+              "failed pre-restore read must not be reported as a no-op");
+    }
+    // A no-op restore still removes its durable bound rollback record.
+    {
+        TempDirectory directory;
+        const std::filesystem::path file = directory.file("rollback.json");
+        MemoryDnsSystem system;
+        system.set_config(adapter_guid, DnsProtocol::Ipv4, automatic(DnsProtocol::Ipv4));
+        DnsRollbackStore original;
+        original.put(rollback_record(adapter_guid, DnsProtocol::Ipv4,
+                                     automatic(DnsProtocol::Ipv4), 10));
+        std::string error;
+        check(original.save(file, &error), "rollback fixture must save");
+        DnsRollbackStore loaded;
+        check(loaded.load(file, &error), "rollback fixture must load");
+        const DnsApplyReport report =
+            restore_previous_dns(system, nullptr, loaded, adapter_guid, false);
+        DnsRollbackStore reloaded;
+        check(report.ok && loaded.empty() && system.write_calls.empty(),
+              "bound no-op restore must succeed without writes");
+        check(reloaded.load(file, &error) && reloaded.empty(),
+              "no-op restore must durably remove its bound rollback record");
+    }
+    // Cancelling an elevated restore stops all later protocols, including any
+    // that could otherwise have been satisfied without a write.
+    {
+        MemoryDnsSystem system;
+        system.set_config(adapter_guid, DnsProtocol::Ipv4,
+                          static_servers(DnsProtocol::Ipv4, {"8.8.8.8"}));
+        system.set_config(adapter_guid, DnsProtocol::Ipv6,
+                          static_servers(DnsProtocol::Ipv6, {"2001:4860:4860::8888"}));
+        system.queue_write_result(adapter_guid, DnsProtocol::Ipv4, elevation_required_result());
+        FakeElevationRunner elevation(&system);
+        elevation.write_results.push_back(cancelled_elevation_result());
+        DnsRollbackStore rollback;
+        rollback.put(rollback_record(adapter_guid, DnsProtocol::Ipv4,
+                                     static_servers(DnsProtocol::Ipv4, {"192.0.2.1"}), 10));
+        rollback.put(rollback_record(adapter_guid, DnsProtocol::Ipv6,
+                                     static_servers(DnsProtocol::Ipv6, {"2001:db8::1"}), 20));
+        const DnsApplyReport report =
+            restore_previous_dns(system, &elevation, rollback, adapter_guid, true);
+        check(!report.ok && report.elevation_requested && report.elevation_cancelled,
+              "cancelled restore must fail honestly and flag cancellation");
+        check(outcome(report, DnsProtocol::Ipv4).status == DnsApplyOutcomeStatus::Cancelled &&
+                  outcome(report, DnsProtocol::Ipv6).status ==
+                      DnsApplyOutcomeStatus::NotAttempted &&
+                  !outcome(report, DnsProtocol::Ipv6).confirmed,
+              "cancelled restore must not attempt the remaining protocol");
+        check(outcome(report, DnsProtocol::Ipv6).message ==
+                  "Not attempted because the earlier elevated DNS restore was cancelled.",
+              "skipped restore outcome must explain the earlier cancellation");
+        check(system.write_calls.size() == 1 && elevation.write_calls == 1 &&
+                  system.read_calls.size() == 1,
+              "cancellation must not read or write later protocols");
+        check(rollback.find(adapter_guid, DnsProtocol::Ipv4).has_value() &&
+                  rollback.find(adapter_guid, DnsProtocol::Ipv6).has_value(),
+              "cancelled and skipped restore records must be retained");
+    }
+}
+
+void test_rollback_noop_without_write() {
+    MemoryDnsSystem system;
+    system.set_config(adapter_guid, DnsProtocol::Ipv4, automatic(DnsProtocol::Ipv4));
+    system.set_config(adapter_guid, DnsProtocol::Ipv6, automatic(DnsProtocol::Ipv6));
+    // The write call reports success without changing Windows DNS; the
+    // read-back fails confirmation while the previous automatic DNS remains
+    // active, so rollback must detect the no-op.
+    system.state_for(protocol_key(adapter_guid, DnsProtocol::Ipv4))
+        .report_success_without_applying = true;
+    FakeElevationRunner elevation(&system);
+    DnsRollbackStore rollback;
+    const DnsApplyPlan plan = apply_plan(
+        {change(DnsProtocol::Ipv4, static_servers(DnsProtocol::Ipv4, {"1.1.1.1"})),
+         change(DnsProtocol::Ipv6, static_servers(DnsProtocol::Ipv6, {"2001:db8::1"}))});
+    const DnsApplyReport report =
+        apply_dns_plan(system, &elevation, &rollback, plan, true);
+    check(!report.ok &&
+              outcome(report, DnsProtocol::Ipv4).status == DnsApplyOutcomeStatus::RolledBack &&
+              !outcome(report, DnsProtocol::Ipv4).confirmed,
+          "unchanged rollback must be reported as RolledBack without confirmed success");
+    check(contains(outcome(report, DnsProtocol::Ipv4).message,
+                   "already active; no rollback write or elevation was required."),
+          "no-op rollback must explain that no write or elevation was needed");
+    check(outcome(report, DnsProtocol::Ipv6).status == DnsApplyOutcomeStatus::NotAttempted,
+          "later protocols remain NotAttempted after an apply failure");
+    check(system.write_calls.size() == 1 && elevation.write_calls == 0 &&
+              !report.elevation_requested,
+          "no-op rollback must not issue another direct or elevated write");
+    check(rollback.find(adapter_guid, DnsProtocol::Ipv4).has_value(),
+          "rollback records remain available as recovery points after an apply failure");
+}
+
 void test_rollback_store_persistence() {
     TempDirectory directory;
     const std::filesystem::path path = directory.path() / "nested" / "rollback.json";
@@ -1141,6 +1323,7 @@ int main() {
         {"server_config_validation", test_server_config_validation},
         {"plan_validation_and_invalid_apply", test_plan_validation_and_invalid_apply},
         {"ipv4_apply_success", test_ipv4_apply_success},
+        {"noop_apply_skips_write_and_elevation", test_noop_apply_skips_write_and_elevation},
         {"ipv6_automatic_reset", test_ipv6_automatic_reset},
         {"combined_success_and_order", test_combined_success_and_order},
         {"partial_failure_and_rollback", test_partial_failure_and_rollback},
@@ -1148,6 +1331,8 @@ int main() {
         {"rollback_failure_keeps_record", test_rollback_failure_keeps_record},
         {"elevation_paths", test_elevation_paths},
         {"restore_previous_dns", test_restore_previous_dns},
+        {"restore_noop_and_cancellation", test_restore_noop_and_cancellation},
+        {"rollback_noop_without_write", test_rollback_noop_without_write},
         {"rollback_store_persistence", test_rollback_store_persistence},
         {"bound_rollback_persistence_and_failure", test_bound_rollback_persistence_and_failure},
         {"read_failure_has_no_writes", test_read_failure_has_no_writes},

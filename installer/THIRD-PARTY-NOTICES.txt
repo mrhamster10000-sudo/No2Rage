@@ -1,0 +1,27 @@
+No2Rage third-party notices
+===========================
+
+SQLite
+------
+No2Rage includes SQLite 3.55.0 amalgamation code. SQLite is dedicated to the
+public domain by its authors. See the included third-party notices or:
+https://www.sqlite.org/copyright.html
+
+flag-icons
+----------
+The bundled country flag artwork used by the Connection Information card comes
+from the flag-icons project by Panayiotis Lipiridis. It is provided under the
+MIT License. The license text is installed alongside this notice.
+
+External network services
+-------------------------
+When Connection Information is enabled or manually refreshed, No2Rage contacts
+api.ipify.org / api6.ipify.org for public IPv4/IPv6 discovery and ipwho.is for
+approximate IP-based location and provider-reported organization data. No
+monitoring history, database contents, targets, credentials, or local files are
+sent. The services may apply their own rate limits, logging, and privacy terms.
+
+No warranty
+-----------
+No2Rage and all bundled third-party components are provided under their
+respective license terms without warranty of any kind.

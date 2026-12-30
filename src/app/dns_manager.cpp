@@ -520,6 +520,22 @@ struct ConfirmedWriteResult {
     std::string error;
 };
 
+// Proves that `desired` is already active before a restore or rollback write.
+// Only a successful, validated read that matches counts. A failed or invalid
+// read returns false so the caller falls back to the normal write-and-confirm
+// path instead of claiming a no-op or discarding recovery state.
+bool dns_already_active(DnsSystemApi& system, const std::string& adapter_guid,
+                        const DnsServerConfig& desired) {
+    DnsProtocolReadResult current = system.read_dns(adapter_guid, desired.protocol);
+    if (!current.ok) return false;
+    std::string observed_error;
+    if (current.config.protocol != desired.protocol ||
+        !validate_observed_dns_config(current.config, observed_error)) {
+        return false;
+    }
+    return dns_config_matches(current.config, desired);
+}
+
 // All apply, rollback, and restore writes use this one write-and-read-back path.
 // Automatic configurations drop display-only DHCP addresses before the write;
 // dns_config_matches then deliberately ignores the newly reported DHCP list.
@@ -1016,6 +1032,7 @@ DnsApplyReport apply_dns_plan(DnsSystemApi& system, DnsElevationRunner* elevatio
 
     const std::string guid = canonicalize_adapter_guid(plan.adapter_guid);
     std::vector<DnsServerConfig> previous_configs;
+    std::vector<bool> unchanged_changes(plan.changes.size(), false);
     previous_configs.reserve(plan.changes.size());
     for (std::size_t i = 0; i < plan.changes.size(); ++i) {
         const DnsProtocolChange& change = plan.changes[i];
@@ -1044,9 +1061,24 @@ DnsApplyReport apply_dns_plan(DnsSystemApi& system, DnsElevationRunner* elevatio
         }
         previous_configs.push_back(current.config);
         report.outcomes[i].previous = current.config;
+        if (dns_config_matches(current.config, change.desired)) {
+            unchanged_changes[i] = true;
+            report.outcomes[i].status = DnsApplyOutcomeStatus::Applied;
+            report.outcomes[i].confirmed = true;
+            report.outcomes[i].message =
+                "The requested " + protocol_text(change.protocol) +
+                " DNS configuration is already active. No change or elevation was required.";
+        }
     }
 
-    if (rollback != nullptr) {
+    bool any_dns_change = false;
+    for (bool unchanged : unchanged_changes) {
+        if (!unchanged) {
+            any_dns_change = true;
+            break;
+        }
+    }
+    if (rollback != nullptr && any_dns_change) {
         DnsRollbackStore prepared = *rollback;
         std::int64_t saved_at = 0;
         try {
@@ -1062,6 +1094,7 @@ DnsApplyReport apply_dns_plan(DnsSystemApi& system, DnsElevationRunner* elevatio
             return report;
         }
         for (std::size_t i = 0; i < plan.changes.size(); ++i) {
+            if (unchanged_changes[i]) continue;
             DnsRollbackRecord record;
             record.adapter_guid = guid;
             record.adapter_name = plan.adapter_name;
@@ -1098,6 +1131,7 @@ DnsApplyReport apply_dns_plan(DnsSystemApi& system, DnsElevationRunner* elevatio
     std::size_t failed_index = 0;
     bool failed_cancelled = false;
     for (std::size_t i = 0; i < plan.changes.size(); ++i) {
+        if (unchanged_changes[i]) continue;
         const DnsProtocolChange& change = plan.changes[i];
         ConfirmedWriteResult write =
             write_and_confirm_one(system, elevation, guid, change.desired, allow_elevation);
@@ -1152,6 +1186,14 @@ DnsApplyReport apply_dns_plan(DnsSystemApi& system, DnsElevationRunner* elevatio
         DnsProtocolApplyOutcome& outcome = report.outcomes[*it];
         const bool original_was_confirmed = outcome.confirmed;
         const DnsServerConfig previous = outcome.previous;
+        if (dns_already_active(system, guid, previous)) {
+            outcome.status = DnsApplyOutcomeStatus::RolledBack;
+            outcome.confirmed = original_was_confirmed;
+            outcome.message += " The previous " + protocol_text(outcome.protocol) +
+                               " DNS configuration was already active; no rollback write or "
+                               "elevation was required.";
+            continue;
+        }
         ConfirmedWriteResult restored =
             write_and_confirm_one(system, elevation, guid, previous, allow_elevation);
         report.elevation_requested = report.elevation_requested || restored.elevation_requested;
@@ -1198,17 +1240,32 @@ DnsApplyReport restore_previous_dns(DnsSystemApi& system, DnsElevationRunner* el
                      });
     report.outcomes.reserve(records.size());
     bool persistence_failed = false;
+    bool restore_cancelled = false;
     for (const DnsRollbackRecord& record : records) {
         DnsProtocolApplyOutcome outcome;
         outcome.protocol = record.protocol;
         outcome.previous = record.previous;
+        if (restore_cancelled) {
+            outcome.status = DnsApplyOutcomeStatus::NotAttempted;
+            outcome.confirmed = false;
+            outcome.message =
+                "Not attempted because the earlier elevated DNS restore was cancelled.";
+            report.outcomes.push_back(std::move(outcome));
+            continue;
+        }
         ConfirmedWriteResult restored;
+        bool already_active = false;
         std::string config_error;
         if (record.previous.protocol != record.protocol ||
             !validate_observed_dns_config(record.previous, config_error)) {
             restored.error = config_error.empty()
                                  ? "The saved DNS record has a mismatched configuration protocol."
                                  : "The saved DNS configuration is invalid: " + config_error;
+        } else if (dns_already_active(system, guid, record.previous)) {
+            // A successful validated read proved the saved configuration is
+            // already active: no write, no UAC, and the record can be retired.
+            restored.confirmed = true;
+            already_active = true;
         } else {
             restored = write_and_confirm_one(system, elevation, guid, record.previous,
                                              allow_elevation);
@@ -1216,12 +1273,16 @@ DnsApplyReport restore_previous_dns(DnsSystemApi& system, DnsElevationRunner* el
         report.elevation_requested = report.elevation_requested || restored.elevation_requested;
         report.elevation_cancelled = report.elevation_cancelled || restored.elevation_cancelled;
         if (restored.confirmed) {
-            // Applied describes a confirmed restoration write here; Cancelled,
+            // Applied describes a confirmed restoration here; Cancelled,
             // Failed, and NotAttempted remain reserved for their exact meanings.
             outcome.status = DnsApplyOutcomeStatus::Applied;
             outcome.confirmed = true;
-            outcome.message = "Previous " + protocol_text(record.protocol) +
-                              " DNS configuration restored and confirmed.";
+            outcome.message = already_active
+                                  ? "Previous " + protocol_text(record.protocol) +
+                                        " DNS configuration is already active; no write or "
+                                        "elevation was required."
+                                  : "Previous " + protocol_text(record.protocol) +
+                                        " DNS configuration restored and confirmed.";
             const std::optional<std::filesystem::path> bound_path =
                 matching_bound_rollback_path(rollback);
             if (bound_path) {
@@ -1244,6 +1305,9 @@ DnsApplyReport restore_previous_dns(DnsSystemApi& system, DnsElevationRunner* el
             outcome.status = DnsApplyOutcomeStatus::Cancelled;
             outcome.message = "Restoring the previous " + protocol_text(record.protocol) +
                               " DNS configuration was cancelled: " + restored.error;
+            // A refused consent prompt must not immediately trigger another
+            // prompt (or any direct write) for the remaining protocols.
+            restore_cancelled = true;
         } else {
             outcome.status = DnsApplyOutcomeStatus::Failed;
             outcome.message = "Failed to restore previous " + protocol_text(record.protocol) +

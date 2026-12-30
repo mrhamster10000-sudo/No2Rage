@@ -325,6 +325,21 @@ std::vector<DiagnosticFinding> DiagnosticEngine::findings() const {
     return result;
 }
 
+void DiagnosticEngine::forget_target(std::string_view target_id) {
+    std::lock_guard lock(mutex_);
+    for (auto it = active_.begin(); it != active_.end();) {
+        if (it->first.scope_id == target_id) {
+            it = active_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    std::erase_if(cleared_latest_, [&](const DiagnosticFinding& finding) {
+        return finding.scope_id == target_id;
+    });
+    failure_counts_.erase(std::string{target_id});
+}
+
 void DiagnosticEngine::reset() {
     std::lock_guard lock(mutex_);
     active_.clear();

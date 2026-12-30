@@ -125,6 +125,14 @@ void DashboardModel::set_series_visible(std::string_view target_id, bool visible
     }
 }
 
+void DashboardModel::set_series_visibility(std::map<std::string, bool, std::less<>> visibility) {
+    series_visibility_ = std::move(visibility);
+    for (auto& history : histories_) {
+        const auto it = series_visibility_.find(history.target_id);
+        history.visible = it == series_visibility_.end() ? true : it->second;
+    }
+}
+
 bool DashboardModel::series_visible(std::string_view target_id) const noexcept {
     const auto it = series_visibility_.find(target_id);
     return it == series_visibility_.end() ? true : it->second;

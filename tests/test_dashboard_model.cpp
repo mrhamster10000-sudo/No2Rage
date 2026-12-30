@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -222,6 +223,71 @@ void test_all_targets_history_and_pruning() {
           "only observations with a latest probe may append samples");
 }
 
+void test_live_target_mutations_keep_cycle_and_history_continuity() {
+    DashboardModel model;
+    check(model.apply(running_snapshot(1, 0, {target("1"), target("2")})),
+          "initial live-target snapshot rejected");
+    auto first = running_snapshot(2, 1, {target("1"), target("2")});
+    set_attempt(first.targets[0], 1, success(10));
+    set_attempt(first.targets[1], 1, success(20));
+    check(model.apply(first), "first live-target cycle rejected");
+
+    auto added = first;
+    added.sequence = 3;
+    TargetSnapshot third;
+    third.target = target("3");
+    third.statistics.target_id = "3";
+    added.targets.push_back(third);
+    check(model.apply(added), "active target addition rejected");
+    check(model.active_target_count() == 3 && model.find_ping_history("1")->samples.size() == 1 &&
+              model.find_ping_history("2")->samples.size() == 1 &&
+              model.find_ping_history("3")->samples.empty(),
+          "active addition did not update counts/history immediately");
+
+    auto disabled = added;
+    disabled.sequence = 4;
+    disabled.targets[1].target.enabled = false;
+    check(model.apply(disabled), "active disable snapshot rejected");
+    check(model.active_target_count() == 2 && model.find_ping_history("2")->samples.size() == 1,
+          "active disable lost samples or retained an enabled count");
+
+    auto unchanged = disabled;
+    unchanged.sequence = 5;
+    check(model.apply(unchanged), "identical target snapshot rejected");
+    check(model.find_ping_history("2")->samples.size() == 1 &&
+              model.find_ping_history("1")->samples.size() == 1,
+          "identical target update discarded history");
+
+    auto removed = unchanged;
+    removed.sequence = 6;
+    removed.targets.erase(removed.targets.begin());
+    check(model.apply(removed), "active target removal rejected");
+    check(model.active_target_count() == 1 && !model.find_ping_history("1") &&
+              model.find_ping_history("2")->samples.size() == 1 &&
+              model.find_ping_history("3") != nullptr,
+          "active removal changed unrelated series/count incorrectly");
+
+    auto enabled = removed;
+    enabled.sequence = 7;
+    enabled.targets[0].target.enabled = true;
+    check(model.apply(enabled), "active re-enable snapshot rejected");
+    check(model.active_target_count() == 2 && model.find_ping_history("2")->samples.size() == 1,
+          "active re-enable did not restore count or lost existing samples");
+
+    auto next = running_snapshot(8, 2, {target("2"), target("3")});
+    set_attempt(next.targets[0], 2, success(30));
+    set_attempt(next.targets[1], 1, success(40));
+    check(model.apply(next), "cycle after live mutations rejected");
+    const auto* second = model.find_ping_history("2");
+    const auto* third_history = model.find_ping_history("3");
+    check(second && second->samples.size() == 2 &&
+              second->samples[0].latency_ms == std::optional<double>{20.0} &&
+              second->samples[1].latency_ms == std::optional<double>{30.0} && third_history &&
+              third_history->samples.size() == 1 &&
+              third_history->samples[0].latency_ms == std::optional<double>{40.0},
+          "cycle continuity after live target changes lost or reset samples");
+}
+
 void test_chart_colors_and_series_visibility() {
     DashboardModel model;
     check(model.apply(running_snapshot(1, 0, {target("1"), target("2"), target("3")})),
@@ -315,6 +381,70 @@ void test_chart_colors_and_series_visibility() {
           "new run must preserve visibility preferences");
 }
 
+void test_bulk_series_visibility_restore_preserves_samples() {
+    DashboardModel model;
+    check(model.apply(running_snapshot(1, 0, {target("1"), target("2"), target("3")})),
+          "bulk visibility initial snapshot rejected");
+    auto first = running_snapshot(2, 1, {target("1"), target("2"), target("3")});
+    set_attempt(first.targets[0], 1, success(11));
+    set_attempt(first.targets[1], 1, success(22));
+    set_attempt(first.targets[2], 1, success(33));
+    check(model.apply(first), "bulk visibility sample snapshot rejected");
+    const auto latency_one = model.find_ping_history("1")->samples.front().latency_ms;
+    const auto latency_two = model.find_ping_history("2")->samples.front().latency_ms;
+    const auto latency_three = model.find_ping_history("3")->samples.front().latency_ms;
+    check(latency_one == std::optional<double>{11.0} && latency_two == std::optional<double>{22.0} &&
+              latency_three == std::optional<double>{33.0},
+          "bulk visibility sample fixture missing");
+
+    const std::map<std::string, bool, std::less<>> restored{
+        {"1", true}, {"2", false}, {"4", false}};
+    model.set_series_visible("1", false);
+    model.set_series_visible("2", true);
+    model.set_series_visible("3", false);
+    model.set_series_visible("stale", false);
+    model.set_series_visibility(restored);
+    check(model.series_visibility() == restored,
+          "bulk visibility setter did not replace and expose the exact visibility map");
+    check(model.find_ping_history("1")->visible && !model.find_ping_history("2")->visible &&
+              model.find_ping_history("3")->visible && model.series_visible("1") &&
+              !model.series_visible("2") && model.series_visible("3") &&
+              !model.series_visible("4") && model.series_visible("stale") &&
+              model.series_visible("absent"),
+          "bulk visibility restore did not restore visible/hidden states or absent-target defaults");
+    check(model.find_ping_history("1")->samples.size() == 1 &&
+              model.find_ping_history("1")->samples.front().latency_ms == latency_one &&
+              model.find_ping_history("2")->samples.size() == 1 &&
+              model.find_ping_history("2")->samples.front().latency_ms == latency_two &&
+              model.find_ping_history("3")->samples.size() == 1 &&
+              model.find_ping_history("3")->samples.front().latency_ms == latency_three,
+          "bulk visibility restore discarded existing samples");
+
+    auto next = running_snapshot(3, 2, {target("1"), target("2"), target("3"), target("4")});
+    set_attempt(next.targets[0], 2, success(12));
+    set_attempt(next.targets[1], 2, success(24));
+    set_attempt(next.targets[2], 2, success(34));
+    set_attempt(next.targets[3], 1, success(44));
+    check(model.apply(next), "snapshot after bulk visibility restore rejected");
+    check(model.series_visibility() == restored && model.find_ping_history("1")->visible &&
+              !model.find_ping_history("2")->visible && model.find_ping_history("3")->visible &&
+              model.find_ping_history("4") && !model.find_ping_history("4")->visible,
+          "bulk visibility map did not persist across snapshots");
+    const auto* one = model.find_ping_history("1");
+    const auto* two = model.find_ping_history("2");
+    const auto* three = model.find_ping_history("3");
+    const auto* four = model.find_ping_history("4");
+    check(one && two && three && four && one->samples.size() == 2 &&
+              one->samples[0].latency_ms == std::optional<double>{11.0} &&
+              one->samples[1].latency_ms == std::optional<double>{12.0} && two->samples.size() == 2 &&
+              two->samples[0].latency_ms == std::optional<double>{22.0} &&
+              two->samples[1].latency_ms == std::optional<double>{24.0} && three->samples.size() == 2 &&
+              three->samples[0].latency_ms == std::optional<double>{33.0} &&
+              three->samples[1].latency_ms == std::optional<double>{34.0} && four->samples.size() == 1 &&
+              four->samples[0].latency_ms == std::optional<double>{44.0},
+          "restored visibility states lost samples, stopped hidden collection, or missed a new series");
+}
+
 void test_many_target_chart_series_colors_and_visibility() {
     DashboardModel model;
     std::vector<Target> many;
@@ -368,7 +498,9 @@ int main() {
         test_bounded_history_and_coalesced_attempts();
         test_new_run_clears_history();
         test_all_targets_history_and_pruning();
+        test_live_target_mutations_keep_cycle_and_history_continuity();
         test_chart_colors_and_series_visibility();
+        test_bulk_series_visibility_restore_preserves_samples();
         test_many_target_chart_series_colors_and_visibility();
     } catch (const std::exception& error) {
         std::cerr << "dashboard model test failed: " << error.what() << '\n';

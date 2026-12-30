@@ -47,7 +47,22 @@ HRESULT GraphicsResources::initialize() noexcept {
         wic_factory_ = nullptr;
     }
     load_flag_pack();
+    load_brand_logo_png();
     return S_OK;
+}
+
+void GraphicsResources::load_brand_logo_png() noexcept {
+    brand_logo_png_.clear();
+    const HRSRC resource = FindResourceW(nullptr, MAKEINTRESOURCEW(IDR_BRAND_LOGO), RT_RCDATA);
+    if (!resource) return;
+    const DWORD size = SizeofResource(nullptr, resource);
+    if (size == 0) return;
+    const HGLOBAL handle = LoadResource(nullptr, resource);
+    if (!handle) return;
+    const void* data = LockResource(handle);
+    if (!data) return;
+    const auto* bytes = static_cast<const std::uint8_t*>(data);
+    brand_logo_png_.assign(bytes, bytes + size);
 }
 
 void GraphicsResources::load_flag_pack() noexcept {
@@ -64,7 +79,7 @@ void GraphicsResources::load_flag_pack() noexcept {
         static_cast<const std::uint8_t*>(data), static_cast<std::size_t>(size)));
 }
 
-ID2D1Bitmap* GraphicsResources::decode_flag(std::span<const std::uint8_t> png) noexcept {
+ID2D1Bitmap* GraphicsResources::decode_png(std::span<const std::uint8_t> png) noexcept {
     if (!wic_factory_ || !render_target_ || png.empty()) return nullptr;
     IWICStream* stream = nullptr;
     IWICBitmapDecoder* decoder = nullptr;
@@ -97,6 +112,19 @@ ID2D1Bitmap* GraphicsResources::decode_flag(std::span<const std::uint8_t> png) n
         return nullptr;
     }
     return bitmap;
+}
+
+ID2D1Bitmap* GraphicsResources::decode_flag(std::span<const std::uint8_t> png) noexcept {
+    return decode_png(png);
+}
+
+ID2D1Bitmap* GraphicsResources::brand_logo_bitmap() noexcept {
+    if (!render_target_ || brand_logo_png_.empty()) return nullptr;
+    if (!brand_logo_bitmap_) {
+        brand_logo_bitmap_ = decode_png(std::span<const std::uint8_t>(
+            brand_logo_png_.data(), brand_logo_png_.size()));
+    }
+    return brand_logo_bitmap_;
 }
 
 ID2D1Bitmap* GraphicsResources::flag_bitmap(std::string_view code) noexcept {
@@ -162,6 +190,7 @@ HRESULT GraphicsResources::create_render_target(HWND window, UINT pixel_width, U
 void GraphicsResources::release_device_resources() noexcept {
     for (auto& entry : flag_cache_) safe_release(entry.second);
     flag_cache_.clear();
+    safe_release(brand_logo_bitmap_);
     safe_release(render_target_);
     target_dpi_ = 0;
     target_pixel_width_ = 0;
@@ -170,6 +199,7 @@ void GraphicsResources::release_device_resources() noexcept {
 
 void GraphicsResources::release() noexcept {
     release_device_resources();
+    brand_logo_png_.clear();
     flag_pack_.reset();
     safe_release(wic_factory_);
     safe_release(dwrite_factory_);

@@ -27,6 +27,10 @@ std::uint64_t LiveTargetCatalog::add(Target target) {
 
 std::uint64_t LiveTargetCatalog::edit(const Target& updated) {
     std::lock_guard lock(mutex_);
+    const Target* existing = targets_.find(updated.id);
+    if (existing && same_target(*existing, updated)) {
+        return revisions_.at(updated.id);
+    }
     targets_.edit(updated);
     const std::uint64_t revision = next_revision_locked();
     revisions_[updated.id] = revision;

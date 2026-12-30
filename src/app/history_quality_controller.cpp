@@ -77,7 +77,8 @@ HistoryQualityController::~HistoryQualityController() { stop(); }
 
 std::uint64_t HistoryQualityController::request_history(HistoryRangePreset range,
                                                         std::size_t session_offset,
-                                                        std::int64_t owner_session_id) {
+                                                        std::int64_t owner_session_id,
+                                                        std::string target_id) {
     std::lock_guard lock(mutex_);
     if (stopped_) throw std::logic_error("history controller is stopped");
     const std::uint64_t generation = ++latest_generation_;
@@ -87,6 +88,7 @@ std::uint64_t HistoryQualityController::request_history(HistoryRangePreset range
     job.history_range = range;
     job.session_offset = session_offset;
     job.owner_session_id = owner_session_id;
+    job.target_id = std::move(target_id);
     pending_ = job;
     job_cv_.notify_all();
     return generation;
@@ -246,6 +248,7 @@ HistoryViewData HistoryQualityController::run_history(const Job& job) {
     data.generation = job.generation;
     data.range = job.history_range;
     data.session_offset = job.session_offset;
+    data.target_id = job.target_id;
     try {
         ensure_source();
         const auto cancelled = [this, &job] { return job_cancelled(job.generation); };
@@ -325,6 +328,7 @@ HistoryViewData HistoryQualityController::run_history(const Job& job) {
                 return data;
             }
             for (const auto& sample : page.samples) {
+                if (!job.target_id.empty() && sample.target_id != job.target_id) continue;
                 ++data.samples_scanned;
                 if (sample.completed_utc < from || sample.completed_utc > to) continue;
                 if (sample.status == ProbeStatus::Cancelled) continue;

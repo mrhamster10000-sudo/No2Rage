@@ -53,6 +53,7 @@ struct HistoryViewData {
     std::vector<StoredHistorySession> sessions;
     bool sessions_has_more = false;
     HistoryChartData chart;
+    std::string target_id;
     std::uint64_t samples_scanned = 0;
     bool cancelled = false;
     std::string error;
@@ -91,8 +92,11 @@ public:
     // generation. Throws std::logic_error after stop().
     // owner_session_id identifies the caller's live session; only that row is
     // reported as Active. Zero (unknown) leaves every unfinished row Unfinished.
+    // target_id optionally restricts the chart and its attempt/loss counters to
+    // one stable target. Empty preserves the existing all-target request.
     std::uint64_t request_history(HistoryRangePreset range, std::size_t session_offset = 0,
-                                  std::int64_t owner_session_id = 0);
+                                  std::int64_t owner_session_id = 0,
+                                  std::string target_id = {});
     std::uint64_t request_quality(QualityPeriodPreset period);
     // Cancels active/queued work without starting a replacement.
     void cancel_all();
@@ -115,6 +119,7 @@ private:
         HistoryRangePreset history_range = HistoryRangePreset::Last7Days;
         std::size_t session_offset = 0;
         std::int64_t owner_session_id = 0;
+        std::string target_id;
         QualityPeriodPreset quality_period = QualityPeriodPreset::Last7Days;
     };
 

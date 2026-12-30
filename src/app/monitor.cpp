@@ -58,6 +58,10 @@ bool MonitorController::start() {
     std::lock_guard lock(mutex_);
     if (running_) return false;
     statistics_.reset();
+    worker_thread_id_.store(std::thread::id{}, std::memory_order_release);
+    if (options_.worker_thread_id_out) {
+        options_.worker_thread_id_out->store(std::thread::id{}, std::memory_order_release);
+    }
     running_ = true;
     try {
         worker_ = std::jthread([this](std::stop_token stop) { run(stop); });
@@ -90,6 +94,23 @@ std::uint64_t MonitorController::sink_failure_count() const noexcept {
 }
 
 void MonitorController::run(std::stop_token stop) {
+    const auto id = std::this_thread::get_id();
+    worker_thread_id_.store(id, std::memory_order_release);
+    if (options_.worker_thread_id_out) {
+        options_.worker_thread_id_out->store(id, std::memory_order_release);
+    }
+    struct WorkerIdentityScope {
+        MonitorController& controller;
+        ~WorkerIdentityScope() {
+            controller.worker_thread_id_.store(std::thread::id{}, std::memory_order_release);
+            if (controller.options_.worker_thread_id_out) {
+                controller.options_.worker_thread_id_out->store(std::thread::id{},
+                                                              std::memory_order_release);
+            }
+        }
+    } worker_identity{*this};
+    (void)worker_identity;
+
     const MonitorClock& clock = options_.clock ? *options_.clock : default_clock();
     while (!stop.stop_requested()) {
         auto outcomes = live_targets_ ? run_probes(*live_targets_, source_, stop)

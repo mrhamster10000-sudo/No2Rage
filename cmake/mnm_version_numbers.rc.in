@@ -1,0 +1,8 @@
+// Generated from the CMake project version. Do not edit this template's output
+// directly; cmake/mnm_version_numbers.rc.in is populated at configure time.
+#define MNM_RC_VERSION_MAJOR @PROJECT_VERSION_MAJOR@
+#define MNM_RC_VERSION_MINOR @PROJECT_VERSION_MINOR@
+#define MNM_RC_VERSION_PATCH @PROJECT_VERSION_PATCH@
+#define MNM_RC_VERSION_TWEAK @MNM_PROJECT_VERSION_TWEAK@
+#define MNM_RC_VERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,@MNM_PROJECT_VERSION_TWEAK@
+#define MNM_RC_VERSION_STRING "@PROJECT_VERSION@"

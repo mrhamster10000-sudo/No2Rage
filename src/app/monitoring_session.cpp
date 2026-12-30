@@ -26,6 +26,20 @@ bool same_alert_config(const AlertConfig& left, const AlertConfig& right) {
            left.rules.average_jitter == right.rules.average_jitter &&
            left.rules.connection_recovery == right.rules.connection_recovery;
 }
+
+bool same_target(const Target& left, const Target& right) {
+    return left.id == right.id && left.display_name == right.display_name &&
+           left.ipv4 == right.ipv4 && left.enabled == right.enabled && left.timeout == right.timeout;
+}
+
+bool same_target_except_enabled(const Target& left, const Target& right) {
+    return left.id == right.id && left.display_name == right.display_name &&
+           left.ipv4 == right.ipv4 && left.timeout == right.timeout;
+}
+
+bool is_target_finding(const DiagnosticFinding& finding, std::string_view target_id) {
+    return finding.scope_id == target_id;
+}
 }
 
 std::string_view monitoring_run_state_name(MonitoringRunState state) noexcept {
@@ -110,6 +124,10 @@ struct MonitoringSession::Impl {
     void publish_idle_locked();
     // Requires state_mutex.
     void publish_after_target_change_unlocked(Runtime* active);
+    // Requires state_mutex. Clears only live per-target state, never the
+    // runtime's alert history/counters or persisted SQLite history.
+    void forget_target_runtime_state(Runtime& active, std::string_view id,
+                                     bool forget_statistics);
 
     std::unique_ptr<Runtime> make_runtime_locked();
     void start_monitor_locked();
@@ -145,10 +163,10 @@ struct MonitoringSession::Impl {
     LiveTargetCatalog catalog;
 
     mutable std::mutex lifecycle_mutex;
-    // Serializes accepted-cycle processing and target catalog mutations so a
-    // target edit/removal is linearizable with respect to in-flight results.
-    // Acquired after lifecycle_mutex when both are needed; never held while
-    // joining the worker.
+    // Serializes accepted-cycle processing, target catalog mutations and
+    // target-persistence writes so in-flight results and storage have one
+    // linearization point. Acquired after lifecycle_mutex when both are needed;
+    // never held while joining the worker.
     mutable std::mutex state_mutex;
     // Protected by lifecycle_mutex (getter is thread-safe).
     std::unique_ptr<Runtime> runtime;
@@ -157,6 +175,8 @@ struct MonitoringSession::Impl {
     std::atomic<std::int64_t> interval_ms{1000};
     std::atomic<CycleId> next_cycle_id{1};
     std::atomic<std::uint64_t> next_alert_sequence{0};
+    // Populated by MonitorController for its complete worker run, independent
+    // of callback entry/exit. This remains safe to read without a lifecycle lock.
     std::atomic<std::thread::id> worker_thread_id{};
     std::atomic<Runtime*> callback_runtime{nullptr};
 };
@@ -180,21 +200,13 @@ struct MonitoringSession::Impl::Runtime final : CycleEventSink {
         options.clock = monitor_clock;
         options.sink = this;
         options.initial_cycle_id = owner.next_cycle_id.load(std::memory_order_acquire);
+        // The controller publishes this ID before the first probe and clears it
+        // only when the entire run (including waits and callbacks) has exited.
+        options.worker_thread_id_out = &owner.worker_thread_id;
         controller = std::make_unique<MonitorController>(catalog, source, options);
     }
 
     bool deliver(const CycleEvent& event) override {
-        const auto id = std::this_thread::get_id();
-        owner.worker_thread_id.store(id, std::memory_order_release);
-        struct ClearWorkerId {
-            Impl& owner;
-            std::thread::id id;
-            ~ClearWorkerId() {
-                std::thread::id expected = id;
-                owner.worker_thread_id.compare_exchange_strong(
-                    expected, std::thread::id{}, std::memory_order_acq_rel);
-            }
-        } clear{owner, id};
         return owner.handle_cycle(*this, event);
     }
 
@@ -344,6 +356,52 @@ void MonitoringSession::Impl::publish_after_target_change_unlocked(Runtime* acti
         publish_locked(active->snapshot(MonitoringRunState::Stopped, interval));
     } else {
         publish_locked(make_idle_snapshot_unlocked());
+    }
+}
+
+void MonitoringSession::Impl::forget_target_runtime_state(Runtime& active, std::string_view id,
+                                                            bool forget_statistics) {
+    if (forget_statistics) {
+        active.statistics.forget(id);
+        active.last_probes.erase(std::string{id});
+    }
+
+    try {
+        active.alert_engine.forget_target(id);
+    } catch (const std::exception& e) {
+        ++active.alert_failures;
+        active.last_error = std::string("alert target cleanup failed: ") + e.what();
+    } catch (...) {
+        ++active.alert_failures;
+        active.last_error = "alert target cleanup failed";
+    }
+
+    // Filter the cached view first so an injected engine cannot leave a stale
+    // removed/disabled target visible when cleanup or findings retrieval fails.
+    std::erase_if(active.diagnostic_findings, [&](const DiagnosticFinding& finding) {
+        return is_target_finding(finding, id);
+    });
+    try {
+        active.diagnostics->forget_target(id);
+    } catch (const std::exception& e) {
+        ++active.diagnostic_failures;
+        active.last_error = std::string("diagnostics target cleanup failed: ") + e.what();
+    } catch (...) {
+        ++active.diagnostic_failures;
+        active.last_error = "diagnostics target cleanup failed";
+    }
+    try {
+        auto findings = active.diagnostics->findings();
+        std::erase_if(findings, [&](const DiagnosticFinding& finding) {
+            return is_target_finding(finding, id);
+        });
+        active.diagnostic_findings = std::move(findings);
+    } catch (const std::exception& e) {
+        ++active.diagnostic_failures;
+        active.last_error = std::string("diagnostics failed: ") + e.what();
+    } catch (...) {
+        ++active.diagnostic_failures;
+        active.last_error = "diagnostics failed";
     }
 }
 
@@ -535,12 +593,13 @@ bool MonitoringSession::Impl::handle_cycle(Runtime& rt, const CycleEvent& event)
 }
 
 void MonitoringSession::Impl::add_target_locked(Target target) {
-    // Validate against the current catalog before persisting or touching the
-    // running monitor. A failed validation leaves monitoring untouched.
+    // Validate before acquiring state, then persist and publish under the same
+    // lock used by cycle delivery. This avoids both partial changes and a
+    // state/storage lock inversion with a concurrently completing cycle.
     TargetManager candidate = catalog.manager_snapshot();
     candidate.add(target);
-    storage->add_target(target);
     std::lock_guard state_lock(state_mutex);
+    storage->add_target(target);
     catalog.add(std::move(target));
     publish_after_target_change_unlocked(runtime.get());
 }
@@ -548,36 +607,44 @@ void MonitoringSession::Impl::add_target_locked(Target target) {
 void MonitoringSession::Impl::edit_target_locked(const Target& updated) {
     TargetManager candidate = catalog.manager_snapshot();
     candidate.edit(updated);
-    storage->edit_target(updated);
     std::lock_guard state_lock(state_mutex);
-    catalog.edit(updated);
-    if (runtime) {
-        runtime->statistics.forget(updated.id);
-        runtime->last_probes.erase(updated.id);
+    const auto existing = catalog.find(updated.id);
+    if (!existing) throw std::out_of_range("unknown target id: " + updated.id);
+    if (same_target(*existing, updated)) return;
+    if (same_target_except_enabled(*existing, updated)) {
+        // Preserve statistics and last-probe history for enabled-only edits,
+        // including callers that use edit_target instead of set_enabled.
+        storage->set_enabled(updated.id, updated.enabled);
+        catalog.set_enabled(updated.id, updated.enabled);
+        if (runtime) forget_target_runtime_state(*runtime, updated.id, false);
+        publish_after_target_change_unlocked(runtime.get());
+        return;
     }
+
+    storage->edit_target(updated);
+    catalog.edit(updated);
+    if (runtime) forget_target_runtime_state(*runtime, updated.id, true);
     publish_after_target_change_unlocked(runtime.get());
 }
 
 bool MonitoringSession::Impl::remove_target_locked(std::string_view id) {
+    std::lock_guard state_lock(state_mutex);
     if (!catalog.contains(id)) return false;
     storage->remove_target(id);
-    std::lock_guard state_lock(state_mutex);
     catalog.remove(id);
-    if (runtime) {
-        runtime->statistics.forget(id);
-        runtime->last_probes.erase(std::string{id});
-    }
+    if (runtime) forget_target_runtime_state(*runtime, id, true);
     publish_after_target_change_unlocked(runtime.get());
     return true;
 }
 
 bool MonitoringSession::Impl::set_enabled_locked(std::string_view id, bool enabled) {
+    std::lock_guard state_lock(state_mutex);
     const auto existing = catalog.find(id);
     if (!existing) return false;
     if (existing->enabled == enabled) return true;
     storage->set_enabled(id, enabled);
-    std::lock_guard state_lock(state_mutex);
     catalog.set_enabled(id, enabled);
+    if (runtime) forget_target_runtime_state(*runtime, id, false);
     publish_after_target_change_unlocked(runtime.get());
     return true;
 }
@@ -741,6 +808,21 @@ void MonitoringSession::apply_settings(std::chrono::milliseconds interval,
     std::lock_guard lock(impl_->lifecycle_mutex);
     impl_->ensure_open();
     impl_->apply_settings_locked(interval, target_timeout, alerts);
+}
+
+void MonitoringSession::set_alert_config(const AlertConfig& alerts) {
+    impl_->ensure_external_command("set_alert_config");
+    if (alerts.cooldown < std::chrono::milliseconds::zero() ||
+        !std::isfinite(alerts.rules.packet_loss_percent) ||
+        alerts.rules.packet_loss_percent < 0.0 || alerts.rules.packet_loss_percent > 100.0 ||
+        alerts.rules.average_jitter < ProbeLatency{0}) {
+        throw std::invalid_argument("invalid alert configuration");
+    }
+    std::scoped_lock lock(impl_->lifecycle_mutex, impl_->state_mutex);
+    impl_->ensure_open();
+    impl_->alert_config = alerts;
+    if (impl_->runtime) impl_->runtime->alert_engine.set_config(alerts);
+    impl_->publish_after_target_change_unlocked(impl_->runtime.get());
 }
 
 AlertConfig MonitoringSession::alert_config() const {

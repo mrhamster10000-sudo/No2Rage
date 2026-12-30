@@ -99,7 +99,7 @@ HttpGetResponse WinHttpClient::get(const std::string& url, std::chrono::millisec
     target.append(extra.data(), components.dwExtraInfoLength);
     if (target.empty()) target = L"/";
 
-    InternetHandle session(WinHttpOpen(L"MOBIN Network Monitor/1.0",
+    InternetHandle session(WinHttpOpen(L"No2Rage/1.0",
                                        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session) return network_failure(GetLastError());

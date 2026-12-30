@@ -133,9 +133,10 @@ struct MonitoringSessionConfig {
 // target catalog and the running MonitorController. All public commands are
 // thread-safe. Target add/edit/enable/disable/delete changes are applied live
 // while monitoring runs: the worker is not stopped or restarted, new targets
-// are probed from the next cycle, disabled/removed targets stop receiving new
-// probes immediately, and in-flight results for edited, disabled or deleted
-// targets are discarded. Interval/probe-timeout settings changes still stop
+// are eligible for the next safely snapshotted cycle, disabled/removed targets
+// receive no new probes, and in-flight results for edited, disabled or deleted
+// targets are discarded. An already-running synchronous probe may finish before
+// its result is discarded. Interval/probe-timeout settings changes still stop
 // and restart monitoring when active.
 //
 // Notifier callbacks never acquire the session lifecycle lock, and no UI
@@ -169,7 +170,11 @@ public:
     // Target commands. Invalid targets throw std::invalid_argument before the
     // running monitor is interrupted; edit_target throws std::out_of_range for
     // an unknown ID. Storage failures propagate. Successful changes take effect
-    // atomically with respect to the monitor and persist in SQLite.
+    // atomically with respect to the monitor and persist in SQLite. Identical
+    // edits are successful no-ops. Enabled-only edits preserve runtime statistics
+    // and last-probe history. Removal, definition changes and actual enable-state
+    // changes clear only that target's live diagnostics and alert-rule state;
+    // stored probe/alert history and unrelated targets are retained.
     void add_target(Target target);
     void edit_target(const Target& updated);
     bool remove_target(std::string_view id);
@@ -182,6 +187,9 @@ public:
     void apply_settings(std::chrono::milliseconds interval,
                         std::chrono::milliseconds target_timeout,
                         const AlertConfig& alerts);
+    // Updates alert/notification preferences without restarting the worker or
+    // resetting session statistics. Invalid values throw.
+    void set_alert_config(const AlertConfig& alerts);
     [[nodiscard]] AlertConfig alert_config() const;
 
     [[nodiscard]] MonitoringMailbox& mailbox() noexcept { return mailbox_; }

@@ -6,10 +6,12 @@
 #include "mnm/app/dns_address.hpp"
 #include "mnm/app/dns_catalog.hpp"
 #include "mnm/app/json_lite.hpp"
+#include "../src/ui/win32/dns_view_state.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -1715,6 +1717,207 @@ void test_address_warnings_for_custom_entries() {
               contains(catalog.address_warning(broken), "not-an-address"),
           "an invalid address must count as non-global");
 }
+void test_benchmark_ui_duration_and_concurrency_helpers() {
+    using namespace std::chrono_literals;
+    using namespace ui::win32;
+    std::chrono::milliseconds duration;
+    std::wstring error;
+    check(dns_benchmark_duration_ms(DnsBenchmarkDurationPreset::FiveSeconds, L"", duration, &error) &&
+              duration == 5000ms && error.empty(),
+          "the five-second UI preset must be exactly 5000 ms");
+    check(dns_benchmark_duration_ms(DnsBenchmarkDurationPreset::TenSeconds, L"", duration) &&
+              duration == 10000ms,
+          "the ten-second UI preset must be exactly 10000 ms");
+    for (const auto& input : {std::wstring(L"2000"), std::wstring(L"3333"),
+                              std::wstring(L"60000"), std::wstring(L"02000")}) {
+        check(dns_benchmark_parse_custom_duration(input, duration, &error) && error.empty(),
+              "in-range numeric custom durations must be accepted");
+    }
+    check(dns_benchmark_parse_custom_duration(L"3333", duration) && duration == 3333ms,
+          "custom duration must preserve the entered milliseconds");
+    for (const auto& input : {std::wstring(L""), std::wstring(L"1999"), std::wstring(L"60001"),
+                              std::wstring(L"-2000"), std::wstring(L"3.5"), std::wstring(L"abc"),
+                              std::wstring(L"2000 "), std::wstring(L"1000000")}) {
+        error.clear();
+        check(!dns_benchmark_parse_custom_duration(input, duration, &error) && !error.empty() &&
+                  duration == 0ms,
+              "invalid custom durations must be rejected instead of silently clamped");
+    }
+    check(dns_benchmark_step_concurrency(0, false) == 1 &&
+              dns_benchmark_step_concurrency(1, false) == 1 &&
+              dns_benchmark_step_concurrency(1, true) == 2 &&
+              dns_benchmark_step_concurrency(8, true) == 8,
+          "the UI concurrency stepper must stay within the engine's one-to-eight bounds");
+    DnsUiState state;
+    check(!state.benchmark.open && !state.benchmark.running &&
+              state.benchmark.concurrency == 4 && state.benchmark.icmp_enabled,
+          "opening state must be idle with concurrency four and optional ICMP visible by default");
+}
+
+void test_benchmark_ui_literal_target_helpers() {
+    using namespace ui::win32;
+    DnsCatalogEntry entry;
+    entry.name = "One entry";
+    entry.protocol = DnsProtocol::Ipv4;
+    entry.primary = "1.1.1.1";
+    entry.secondary = "resolver.example";
+    DnsBenchmarkTargetCollectionUi one = dns_benchmark_entry_targets(entry);
+    check(one.targets.size() == 1 && one.targets[0].server_address == "1.1.1.1" &&
+              one.invalid_addresses == 1,
+          "individual targets must accept literal addresses and reject hostname resolution");
+    entry.protocol = DnsProtocol::Ipv6;
+    entry.primary = "2001:0db8:0000:0000::1";
+    entry.secondary = "2001:db8::1";
+    one = dns_benchmark_entry_targets(entry);
+    check(one.targets.size() == 1 && one.targets[0].server_address == "2001:db8::1" &&
+              one.duplicate_addresses == 1,
+          "IPv6 literals must be canonicalized and duplicate addresses merged");
+
+    std::vector<DnsCatalogEntry> catalog;
+    for (int index = 0; index < 10; ++index) {
+        DnsCatalogEntry item;
+        item.name = "Server " + std::to_string(index);
+        item.primary = "10.0.0." + std::to_string(index * 2 + 1);
+        item.secondary = "10.0.0." + std::to_string(index * 2 + 2);
+        catalog.push_back(item);
+    }
+    DnsCatalogEntry duplicate;
+    duplicate.name = "Duplicate";
+    duplicate.primary = "10.0.0.1";
+    catalog.push_back(duplicate);
+    DnsCatalogEntry invalid;
+    invalid.name = "Invalid";
+    invalid.primary = "resolver.example";
+    catalog.push_back(invalid);
+    const DnsBenchmarkTargetCollectionUi all = dns_benchmark_catalog_targets(catalog);
+    check(all.targets.size() == 20 && all.capped_addresses == 0 &&
+              all.duplicate_addresses == 1 && all.invalid_addresses == 1 &&
+              all.targets.front().server_address == "10.0.0.1" &&
+              all.targets.back().server_address == "10.0.0.20",
+          "Test All must include every valid unique literal rather than silently omitting catalog servers");
+    const DnsBenchmarkTargetCollectionUi bounded = dns_benchmark_catalog_targets(catalog, 16);
+    check(bounded.targets.size() == 16 && bounded.capped_addresses == 4,
+          "an explicit caller workload limit must still report every omitted address");
+
+    DnsUiState state;
+    DnsCatalogRowUi row;
+    row.id = "chosen";
+    row.name = L"Chosen";
+    row.protocol = L"IPv4";
+    row.primary = L"1.1.1.1";
+    row.secondary = L"1.0.0.1";
+    state.catalog_rows.push_back(row);
+    state.selected_catalog_id = row.id;
+    state.ipv4_selection.active = true;
+    state.ipv4_selection.primary = L"1.1.1.1";
+    state.ipv4_selection.secondary = L"8.8.8.8";
+    state.ipv6_selection.active = true;
+    state.ipv6_selection.primary = L"2606:4700:4700::1111";
+    state.ipv6_selection.automatic = false;
+    const DnsBenchmarkTargetCollectionUi selected = dns_benchmark_selected_targets(state);
+    check(selected.targets.size() == 4 && selected.duplicate_addresses == 1,
+          "selected catalog and static server addresses must be combined without duplicate queries");
+    state.ipv4_selection.automatic = true;
+    state.ipv4_selection.primary.clear();
+    state.ipv4_selection.secondary.clear();
+    state.ipv6_selection.active = false;
+    const DnsBenchmarkTargetCollectionUi automatic_only = dns_benchmark_selected_targets(state);
+    check(automatic_only.targets.size() == 2,
+          "only literal addresses from the selected catalog may remain after DNS becomes automatic");
+    state.selected_catalog_id.clear();
+    check(dns_benchmark_selected_targets(state).targets.empty(),
+          "automatic DHCP must not become a system-resolver benchmark target");
+
+    state.selected_catalog_id = "chosen";
+    state.catalog_rows.clear();
+    const DnsCatalogEntry hidden_selection{"chosen", "Hidden choice", DnsCategory::Custom,
+                                           DnsProtocol::Ipv4, "9.9.9.9", "149.112.112.112"};
+    const DnsBenchmarkTargetCollectionUi hidden_targets =
+        dns_benchmark_selected_targets(state, {hidden_selection});
+    check(hidden_targets.targets.size() == 2 && hidden_targets.targets[0].server_address == "9.9.9.9" &&
+              hidden_targets.targets[1].server_address == "149.112.112.112",
+          "a selected catalog entry must remain testable when a filter hides its visible row");
+}
+
+void test_benchmark_ui_summary_and_protocol_text() {
+    using namespace ui::win32;
+    DnsBenchmarkSnapshot snapshot;
+    snapshot.status = DnsBenchmarkStatus::Running;
+    snapshot.targets.resize(4);
+    snapshot.targets[0].target = {"1.1.1.1", DnsProtocol::Ipv4, "One"};
+    snapshot.targets[0].completed = true;
+    snapshot.targets[0].dns.successful_queries = 10;
+    snapshot.targets[0].dns.average_response_ms = 10.0;
+    snapshot.targets[1].target = {"8.8.8.8", DnsProtocol::Ipv4, "Two"};
+    snapshot.targets[1].completed = true;
+    snapshot.targets[1].dns.successful_queries = 2;
+    snapshot.targets[1].dns.failed_queries = 1;
+    snapshot.targets[1].dns.average_response_ms = 20.0;
+    snapshot.targets[2].completed = false;
+    snapshot.targets[2].cancelled = true;
+    snapshot.targets[2].dns.successful_queries = 1;
+    snapshot.targets[2].dns.average_response_ms = 0.1;
+    snapshot.targets[2].dns.failed_queries = 99;
+    snapshot.targets[3].completed = true;
+    snapshot.targets[3].cancelled = true;
+    snapshot.targets[3].dns.successful_queries = 1;
+    snapshot.targets[3].dns.average_response_ms = 0.2;
+    const DnsBenchmarkComparisonUi summary = dns_benchmark_comparative_summary(snapshot);
+    check(summary.completed_targets == 2 && summary.total_targets == 4 &&
+              summary.dns_successful_queries == 12 && summary.dns_failed_queries == 1,
+          "comparative counts must include only completed, non-cancelled targets");
+    check(summary.best_dns_response_ms && std::abs(*summary.best_dns_response_ms - 10.0) < 0.000001 &&
+              summary.average_dns_response_ms &&
+              std::abs(*summary.average_dns_response_ms - 140.0 / 12.0) < 0.000001 &&
+              summary.best_target_label == L"One",
+          "best and average DNS response must be sample-weighted and exclude partial targets");
+    check(std::abs(summary.dns_failure_percent - 100.0 / 13.0) < 0.000001,
+          "comparative DNS failure percentage must use successful and failed DNS attempts only");
+
+    DnsBenchmarkTargetMetrics metrics;
+    metrics.dns.failed_queries = 5;
+    metrics.dns.failure_percent = 100.0;
+    metrics.icmp.sent = 5;
+    metrics.icmp.received = 5;
+    metrics.icmp.lost = 0;
+    metrics.icmp.loss_percent = 0.0;
+    metrics.icmp.average_rtt_ms = 2.0;
+    metrics.icmp.jitter_ms = 0.5;
+    const std::wstring dns_text = dns_benchmark_dns_metrics_text(metrics.dns);
+    const std::wstring icmp_text =
+        dns_benchmark_icmp_metrics_text(metrics.icmp, DnsProtocol::Ipv4, true);
+    check(dns_text.find(L"latest") != std::wstring::npos &&
+              dns_text.find(L"average") != std::wstring::npos &&
+              dns_text.find(L"jitter") != std::wstring::npos &&
+              dns_text.find(L"success") != std::wstring::npos &&
+              dns_text.find(L"failed 5") != std::wstring::npos &&
+              dns_text.find(L"failure 100.0%") != std::wstring::npos &&
+              dns_text.find(L"ICMP") == std::wstring::npos,
+          "DNS response, jitter and failure metrics must be labelled independently of ICMP");
+    check(icmp_text.find(L"sent 5") != std::wstring::npos &&
+              icmp_text.find(L"received 5") != std::wstring::npos &&
+              icmp_text.find(L"lost 0") != std::wstring::npos &&
+              icmp_text.find(L"loss 0.0%") != std::wstring::npos &&
+              icmp_text.find(L"avg RTT") != std::wstring::npos &&
+              icmp_text.find(L"jitter") != std::wstring::npos &&
+              icmp_text.find(L"100.0%") == std::wstring::npos,
+          "DNS failures must never be formatted as ICMP loss");
+    DnsBenchmarkIcmpMetrics unsupported;
+    unsupported.unsupported = 3;
+    const std::wstring unsupported_text =
+        dns_benchmark_icmp_metrics_text(unsupported, DnsProtocol::Ipv6, true);
+    check(unsupported_text.find(L"ICMP: Unsupported") != std::wstring::npos &&
+              unsupported_text.find(L"sent 0") != std::wstring::npos &&
+              unsupported_text.find(L"lost 0") != std::wstring::npos &&
+              unsupported_text.find(L"loss -%") != std::wstring::npos,
+          "IPv6 ICMP must explicitly show Unsupported rather than packet loss");
+    const std::wstring disabled_text =
+        dns_benchmark_icmp_metrics_text(DnsBenchmarkIcmpMetrics{}, DnsProtocol::Ipv4, false);
+    check(disabled_text.find(L"ICMP: Disabled") != std::wstring::npos &&
+              disabled_text.find(L"no echo packets were sent") != std::wstring::npos,
+          "disabled ICMP must not imply that echo was attempted or unsupported");
+}
+
 }  // namespace
 
 void run_dns_catalog_tests() {
@@ -1732,6 +1935,9 @@ void run_dns_catalog_tests() {
     test_builtin_override_persistence();
     test_persistence();
     test_address_warnings_for_custom_entries();
+    test_benchmark_ui_duration_and_concurrency_helpers();
+    test_benchmark_ui_literal_target_helpers();
+    test_benchmark_ui_summary_and_protocol_text();
 }
 }  // namespace mnm
 

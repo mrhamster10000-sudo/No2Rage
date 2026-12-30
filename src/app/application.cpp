@@ -63,7 +63,7 @@ BOOL WINAPI console_ctrl_handler(DWORD type) {
 
 int run_probe(std::span<const std::string_view> args, std::ostream& out, std::ostream& err) {
     if (args.size() != 2 || args[1].empty()) {
-        err << "Usage: mnm_app --probe <IPv4-literal>\n";
+        err << "Usage: No2Rage-cli --probe <IPv4-literal>\n";
         return 2;
     }
     const auto result = WindowsIcmpProbeSource{}.probe({std::string(args[1])});
@@ -82,7 +82,7 @@ int run_probe(std::span<const std::string_view> args, std::ostream& out, std::os
 
 int run_probe_all(const TargetManager& targets, std::span<const std::string_view> args, std::ostream& out, std::ostream& err) {
     if (args.size() != 1) {
-        err << "Usage: mnm_app --probe-all\n";
+        err << "Usage: No2Rage-cli --probe-all\n";
         return 2;
     }
     const auto outcomes = run_probes(targets, WindowsIcmpProbeSource{});
@@ -292,7 +292,7 @@ int run_monitor(std::span<const std::string_view> args, std::ostream& out, std::
     std::filesystem::path db_path{"data/mnm.db"};
     AlertConfig alert_config;
     auto usage = [&err] {
-        err << "Usage: mnm_app --monitor [--interval <ms>] [--db <path>]\n"
+        err << "Usage: No2Rage-cli --monitor [--interval <ms>] [--db <path>]\n"
             << "       [--alert-timeouts <n>] [--alert-loss <percent>] [--alert-jitter <ms>]\n"
             << "       [--alert-recovery on|off] [--alert-cooldown <ms>]\n"
             << "       [--alert-sound on|off] [--alert-visual on|off]\n";
@@ -610,7 +610,7 @@ int run_analyze(std::span<const std::string_view> args, std::ostream& out, std::
     std::filesystem::path db_path{"data/mnm.db"};
     std::int64_t period_hours = 168;
     auto usage = [&err] {
-        err << "Usage: mnm_app --analyze [--db <path>] [--period <hours>]\n"
+        err << "Usage: No2Rage-cli --analyze [--db <path>] [--period <hours>]\n"
             << "       Reads monitoring history without modifying it and summarizes quality by local hour of day.\n";
     };
     for (std::size_t i = 1; i < args.size(); ++i) {
@@ -698,7 +698,7 @@ int run_application(std::span<const std::string_view> args, std::ostream& out, s
         return 2;
     }
     if (!args.empty() && args.front() == "--help") {
-        out << application_name << "\nUsage: mnm_app [--help | --version]\n"
+        out << application_name << "\nUsage: No2Rage-cli [--help | --version]\n"
             << "  --help     Show available options.\n  --version  Show the application version.\n";
 #ifdef _WIN32
         out << "  --probe <IPv4-literal>  Send one ICMP echo (default timeout: 1000 ms).\n";

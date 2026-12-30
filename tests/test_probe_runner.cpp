@@ -1,11 +1,15 @@
 #include "mnm/app/probe_runner.hpp"
 
 #include "mnm/app/live_target_catalog.hpp"
+#include "mnm/app/monitor.hpp"
 
 #include <chrono>
+#include <condition_variable>
 #include <functional>
 #include <iostream>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 
 namespace {
@@ -231,6 +235,28 @@ void test_live_catalog_skips_targets_mutated_during_cycle() {
           "concurrent mutations were not applied");
 }
 
+void test_identical_live_edit_keeps_inflight_outcome_current() {
+    LiveTargetCatalog catalog;
+    const auto rev_a = catalog.add(make_target("a", "192.0.2.1"));
+    (void)catalog.add(make_target("b", "192.0.2.2"));
+    const auto generation = catalog.snapshot().generation;
+    std::uint64_t returned_revision = 0;
+    const LiveProbeSource source([&](const ProbeRequest& request) {
+        if (request.target == "192.0.2.1") {
+            const auto unchanged = catalog.find("a");
+            check(unchanged.has_value(), "identical live edit fixture missing");
+            returned_revision = catalog.edit(*unchanged);
+        }
+        return ProbeResult{request.target, Success, 4ms};
+    });
+
+    const auto outcomes = run_probes(catalog, source);
+    check(source.requests.size() == 2 && outcomes.size() == 2 &&
+              outcomes[0].target.id == "a" && outcomes[0].target_revision == rev_a &&
+              returned_revision == rev_a && catalog.snapshot().generation == generation,
+          "identical edit must be a no-op and keep the in-flight outcome current");
+}
+
 void test_live_catalog_drops_outcome_when_target_changes_in_flight() {
     {
         LiveTargetCatalog catalog;
@@ -283,6 +309,70 @@ void test_live_catalog_drops_outcome_when_target_changes_in_flight() {
     }
 }
 
+class WorkerObservingClock final : public MonitorClock {
+public:
+    std::chrono::steady_clock::time_point now() const override { return {}; }
+
+    bool wait_until(std::chrono::steady_clock::time_point, std::stop_token stop) const override {
+        std::unique_lock lock(mutex_);
+        worker_in_wait_ = controller->worker_thread_id();
+        wait_entered_ = true;
+        cv_.notify_all();
+        cv_.wait(lock, stop, [&] { return released_; });
+        return !stop.stop_requested();
+    }
+
+    bool wait_entered() const {
+        std::unique_lock lock(mutex_);
+        return cv_.wait_for(lock, std::chrono::seconds{5}, [&] { return wait_entered_; });
+    }
+
+    std::thread::id worker_in_wait() const {
+        std::lock_guard lock(mutex_);
+        return worker_in_wait_;
+    }
+
+    const MonitorController* controller = nullptr;
+
+private:
+    mutable std::mutex mutex_;
+    mutable std::condition_variable_any cv_;
+    mutable bool wait_entered_ = false;
+    mutable bool released_ = false;
+    mutable std::thread::id worker_in_wait_{};
+};
+
+void test_worker_id_covers_probe_and_wait_lifetime() {
+    LiveTargetCatalog catalog;
+    (void)catalog.add(make_target("a", "192.0.2.1"));
+    const MonitorController* controller_ptr = nullptr;
+    std::thread::id worker_in_probe;
+    const LiveProbeSource source([&](const ProbeRequest& request) {
+        worker_in_probe = controller_ptr->worker_thread_id();
+        return ProbeResult{request.target, Success, 2ms};
+    });
+    WorkerObservingClock clock;
+    InMemoryCycleSink sink;
+    MonitorOptions options;
+    options.interval = 250ms;
+    options.clock = &clock;
+    options.sink = &sink;
+    MonitorController controller(catalog, source, options);
+    controller_ptr = &controller;
+    clock.controller = &controller;
+    check(controller.worker_thread_id() == std::thread::id{}, "worker ID must start empty");
+
+    check(controller.start(), "worker-lifetime monitor did not start");
+    check(clock.wait_entered(), "worker-lifetime monitor did not reach its interval wait");
+    const auto active_worker = controller.worker_thread_id();
+    check(worker_in_probe != std::thread::id{} && active_worker == worker_in_probe &&
+              clock.worker_in_wait() == active_worker && sink.size() == 1,
+          "worker ID was not stable across probing and interval waiting");
+    controller.stop();
+    check(!controller.running() && controller.worker_thread_id() == std::thread::id{} && sink.size() == 1,
+          "worker ID must clear only after the stopped worker has been joined");
+}
+
 void test_live_catalog_cancellation_and_empty() {
     LiveTargetCatalog empty;
     const LiveProbeSource no_probes([](const ProbeRequest&) -> ProbeResult {
@@ -321,7 +411,9 @@ int main() {
         test_cancellation();
         test_live_catalog_probes_enabled_targets_with_revisions();
         test_live_catalog_skips_targets_mutated_during_cycle();
+        test_identical_live_edit_keeps_inflight_outcome_current();
         test_live_catalog_drops_outcome_when_target_changes_in_flight();
+        test_worker_id_covers_probe_and_wait_lifetime();
         test_live_catalog_cancellation_and_empty();
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

@@ -1,4 +1,5 @@
 #include "mnm/app/live_presentation.hpp"
+#include "mnm/app/gui_settings.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -88,6 +89,46 @@ void test_chart_series_descriptors() {
     check(series[9].color == 0x010203u, "custom color must override cycling default");
 }
 
+void test_gui_chart_settings_flow_into_live_descriptors() {
+    GuiSettings settings;
+    settings.target_colors = {{"shown", 0x123456u}, {"hidden", 0xABCDEFu}};
+    settings.series_visibility = {{"shown", true}, {"hidden", false}};
+    DashboardModel model;
+    model.set_chart_colors(settings.target_colors);
+    model.set_series_visibility(settings.series_visibility);
+
+    MonitoringSnapshot snapshot;
+    snapshot.sequence = 1;
+    snapshot.state = MonitoringRunState::Running;
+    snapshot.session_id = 7;
+    snapshot.cycles_completed = 1;
+    for (const auto& id : {"shown", "hidden", "default-visible"}) {
+        TargetSnapshot entry;
+        entry.target = make_target(id);
+        entry.statistics.target_id = id;
+        snapshot.targets.push_back(std::move(entry));
+    }
+    check(model.apply(snapshot), "settings-backed live chart snapshot rejected");
+    const auto descriptors = chart_series_descriptors(model.ping_histories(), live_chart_preset_colors);
+    check(descriptors.size() == 3 && descriptors[0].target_id == "shown" && descriptors[0].visible &&
+              descriptors[0].color == 0x123456u && descriptors[1].target_id == "hidden" &&
+              !descriptors[1].visible && descriptors[1].color == 0xABCDEFu &&
+              descriptors[2].target_id == "default-visible" && descriptors[2].visible &&
+              descriptors[2].color == live_chart_preset_colors[2] &&
+              model.series_visibility() == settings.series_visibility,
+          "GUI color/visibility settings did not reach live descriptors through the UI-independent seam");
+
+    // Clearing the persisted map restores the visible-by-default policy while
+    // retaining independent color overrides.
+    settings.series_visibility.clear();
+    model.set_series_visibility(settings.series_visibility);
+    const auto restored = chart_series_descriptors(model.ping_histories(), live_chart_preset_colors);
+    check(restored.size() == 3 && restored[0].visible && restored[1].visible && restored[2].visible &&
+              restored[0].color == 0x123456u && restored[1].color == 0xABCDEFu &&
+              model.series_visibility().empty(),
+          "cleared visibility settings did not restore the live visible-by-default policy");
+}
+
 void test_chart_legend_paging() {
     check(chart_legend_page(0, 5, 2, 0).count == 0 &&
               chart_legend_page(0, 5, 2, 0).page_count == 0,
@@ -150,6 +191,75 @@ void test_attempt_reset_after_edit() {
               model.find_ping_history("a")->samples[0].latency_ms == std::optional<double>{10.0},
           "edit must restart the series at the new attempt");
 }
+
+void test_live_target_updates_preserve_existing_series() {
+    DashboardModel model;
+    MonitoringSnapshot initial;
+    initial.sequence = 1;
+    initial.state = MonitoringRunState::Running;
+    initial.session_id = 9;
+    initial.cycles_completed = 0;
+    for (const auto& id : {"a", "b"}) {
+        TargetSnapshot entry;
+        entry.target = make_target(id);
+        entry.statistics.target_id = id;
+        initial.targets.push_back(std::move(entry));
+    }
+    check(model.apply(initial), "initial live snapshot rejected");
+    check(model.active_target_count() == 2, "initial live count mismatch");
+
+    MonitoringSnapshot first = initial;
+    first.sequence = 2;
+    first.cycles_completed = 1;
+    first.targets[0].statistics.attempted = 1;
+    first.targets[0].last_probe =
+        TargetProbeSummary{ProbeStatus::Success, ProbeLatency{std::chrono::milliseconds{10}}, {}};
+    first.targets[1].statistics.attempted = 1;
+    first.targets[1].last_probe =
+        TargetProbeSummary{ProbeStatus::Success, ProbeLatency{std::chrono::milliseconds{20}}, {}};
+    check(model.apply(first), "first live cycle rejected");
+    check(model.find_ping_history("a")->samples.size() == 1 &&
+              model.find_ping_history("b")->samples.size() == 1,
+          "initial series samples missing");
+
+    auto added = first;
+    added.sequence = 3;
+    TargetSnapshot c;
+    c.target = make_target("c");
+    c.statistics.target_id = "c";
+    added.targets.push_back(c);
+    check(model.apply(added), "live addition snapshot rejected");
+    check(model.active_target_count() == 3 && model.find_ping_history("c") &&
+              model.find_ping_history("c")->samples.empty() &&
+              model.find_ping_history("a")->samples.size() == 1 &&
+              model.find_ping_history("b")->samples.size() == 1,
+          "live addition changed count or existing history incorrectly");
+
+    auto disabled = added;
+    disabled.sequence = 4;
+    disabled.targets[1].target.enabled = false;
+    check(model.apply(disabled), "live disable snapshot rejected");
+    check(model.active_target_count() == 2 && model.find_ping_history("b") &&
+              model.find_ping_history("b")->samples.size() == 1 &&
+              model.find_ping_history("a")->samples.size() == 1,
+          "disable changed live count or discarded existing samples");
+
+    auto removed = disabled;
+    removed.sequence = 5;
+    removed.targets.erase(removed.targets.begin() + 2);
+    check(model.apply(removed), "live removal snapshot rejected");
+    check(model.active_target_count() == 1 && !model.find_ping_history("c") &&
+              model.find_ping_history("a")->samples.size() == 1 &&
+              model.find_ping_history("b")->samples.size() == 1,
+          "live removal affected unrelated counts/history");
+
+    auto enabled = removed;
+    enabled.sequence = 6;
+    enabled.targets[1].target.enabled = true;
+    check(model.apply(enabled), "live enable snapshot rejected");
+    check(model.active_target_count() == 2 && model.find_ping_history("b")->samples.size() == 1,
+          "enable did not immediately restore the count or discarded history");
+}
 }  // namespace
 
 int main() {
@@ -157,8 +267,10 @@ int main() {
         test_toggle_state();
         test_row_expansion();
         test_chart_series_descriptors();
+        test_gui_chart_settings_flow_into_live_descriptors();
         test_chart_legend_paging();
         test_attempt_reset_after_edit();
+        test_live_target_updates_preserve_existing_series();
         std::cout << "live presentation tests passed\n";
         return 0;
     } catch (const std::exception& error) {

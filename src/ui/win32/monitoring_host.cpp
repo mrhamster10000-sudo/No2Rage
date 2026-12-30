@@ -24,6 +24,28 @@ std::string exception_text() {
 }
 }
 
+void GuiAlertSoundNotifier::configure(bool master_sound,
+                                        const GuiNotificationPreferences& preferences) {
+    std::lock_guard lock(mutex_);
+    master_sound_ = master_sound;
+    preferences_ = preferences;
+}
+
+bool GuiAlertSoundNotifier::notify(const AlertEvent& event) {
+    bool allowed = false;
+    {
+        std::lock_guard lock(mutex_);
+        if (!master_sound_) return false;
+        switch (event.type) {
+        case AlertType::PacketLoss: allowed = preferences_.packet_loss.sound; break;
+        case AlertType::AverageJitter: allowed = preferences_.jitter.sound; break;
+        case AlertType::ConsecutiveTimeouts:
+        case AlertType::ConnectionRecovery: allowed = preferences_.target_up_down.sound; break;
+        }
+    }
+    return allowed ? sound_.notify(event) : false;
+}
+
 MonitoringHost::MonitoringHost(HWND window, UINT update_message, UINT status_message,
                                UINT shutdown_message, UINT operation_message,
                                GuiSettings initial_settings, std::filesystem::path database_path,
@@ -180,6 +202,11 @@ std::vector<HostOperationResult> MonitoringHost::take_operation_results() {
     return result;
 }
 
+void MonitoringHost::configure_notification_sound(bool master_sound,
+                                                   const GuiNotificationPreferences& preferences) {
+    sound_notifier_.configure(master_sound, preferences);
+}
+
 void MonitoringHost::post_operation_result(HostOperationResult result) {
     {
         std::lock_guard lock(operation_mutex_);
@@ -213,7 +240,7 @@ void MonitoringHost::lifecycle_main() {
         std::string lock_error;
         if (!lock->try_acquire(lock_path, already_locked, lock_error)) {
             if (already_locked) {
-                throw std::runtime_error("Another MOBIN Network Monitor process is already using '" +
+                throw std::runtime_error("Another No2Rage process is already using '" +
                                          database_path.string() + "'.");
             }
             throw std::runtime_error("Cannot acquire database lock '" + lock_path.string() +
@@ -225,9 +252,9 @@ void MonitoringHost::lifecycle_main() {
         config.interval = current_settings.interval;
         config.alerts.sound_enabled = current_settings.sound_enabled;
         config.alerts.visual_enabled = current_settings.visual_enabled;
-        // Sound uses the existing native notifier when alerts.sound_enabled is
-        // true. The visual channel is the GUI alerts panel, which is gated in
-        // the UI by the independent visual_enabled setting.
+        sound_notifier_.configure(current_settings.sound_enabled, current_settings.notifications);
+        // Sound uses the existing native notifier with per-category filtering.
+        // The visual channel is the GUI alerts panel.
         config.alert_sound = &sound_notifier_;
         session = std::make_unique<MonitoringSession>(std::move(config));
         owned_session_id_.store(session->session_id(), std::memory_order_release);
@@ -345,6 +372,7 @@ void MonitoringHost::lifecycle_main() {
                 default:
                     break;
                 }
+                bool target_changed = false;
                 try {
                     if (!session) {
                         throw std::runtime_error("Monitoring session is unavailable.");
@@ -357,7 +385,15 @@ void MonitoringHost::lifecycle_main() {
                         AlertConfig alerts = session->alert_config();
                         alerts.sound_enabled = command.settings.sound_enabled;
                         alerts.visual_enabled = command.settings.visual_enabled;
-                        session->apply_settings(command.settings.interval, command.settings.timeout, alerts);
+                        const bool timing_changed =
+                            command.settings.interval != previous.interval ||
+                            command.settings.timeout != previous.timeout;
+                        if (timing_changed) {
+                            session->apply_settings(command.settings.interval, command.settings.timeout,
+                                                    alerts);
+                        } else {
+                            session->set_alert_config(alerts);
+                        }
                         std::string save_error;
                         if (!save_gui_settings(settings_path_, command.settings, save_error)) {
                             // Keep the previous runtime settings when persistence fails.
@@ -365,14 +401,21 @@ void MonitoringHost::lifecycle_main() {
                                 AlertConfig rollback = session->alert_config();
                                 rollback.sound_enabled = previous.sound_enabled;
                                 rollback.visual_enabled = previous.visual_enabled;
-                                session->apply_settings(previous.interval, previous.timeout, rollback);
+                                if (timing_changed) {
+                                    session->apply_settings(previous.interval, previous.timeout, rollback);
+                                } else {
+                                    session->set_alert_config(rollback);
+                                }
                             } catch (...) {
                             }
                             throw std::runtime_error("Could not save settings: " + save_error);
                         }
                         current_settings = command.settings;
+                        sound_notifier_.configure(current_settings.sound_enabled,
+                                                  current_settings.notifications);
                         result.success = true;
-                        result.message = "Settings saved and applied.";
+                        result.message = timing_changed ? "Settings saved and applied."
+                                                       : "Notification preferences saved without restarting monitoring.";
                     } else if (command.type == CommandType::SetTargetColors) {
                         GuiSettings candidate = current_settings;
                         candidate.target_colors = command.target_colors;
@@ -394,6 +437,7 @@ void MonitoringHost::lifecycle_main() {
                                                        command.enabled, current_settings.timeout});
                             result.success = true;
                             result.message = "Target added.";
+                            target_changed = true;
                         } else if (command.type == CommandType::EditTarget) {
                             const auto targets = session->targets();
                             const auto found = std::find_if(
@@ -401,19 +445,42 @@ void MonitoringHost::lifecycle_main() {
                                 [&](const Target& target) { return target.id == command.target_id; });
                             if (found == targets.end())
                                 throw std::out_of_range("Target no longer exists.");
-                            Target updated = *found;
-                            updated.display_name = command.display_name;
-                            updated.ipv4 = command.address;
-                            updated.enabled = command.enabled;
-                            session->edit_target(updated);
-                            result.success = true;
-                            result.message = "Target saved.";
+                            const bool unchanged = found->display_name == command.display_name &&
+                                                   found->ipv4 == command.address &&
+                                                   found->enabled == command.enabled;
+                            if (unchanged) {
+                                result.success = true;
+                                result.message = "Target unchanged.";
+                            } else {
+                                const bool definition_unchanged =
+                                    found->display_name == command.display_name &&
+                                    found->ipv4 == command.address;
+                                if (definition_unchanged) {
+                                    session->set_enabled(found->id, command.enabled);
+                                } else {
+                                    Target updated = *found;
+                                    updated.display_name = command.display_name;
+                                    updated.ipv4 = command.address;
+                                    updated.enabled = command.enabled;
+                                    session->edit_target(updated);
+                                }
+                                result.success = true;
+                                result.message = "Target saved.";
+                                target_changed = true;
+                            }
                         } else if (command.type == CommandType::RemoveTarget) {
                             if (!session->remove_target(command.target_id))
                                 throw std::out_of_range("Target no longer exists.");
                             result.success = true;
                             result.message = "Target deleted.";
+                            target_changed = true;
                         }
+                    }
+                    if (target_changed && session) {
+                        // Queue a newer immutable snapshot before the operation
+                        // notice. Both PostMessage calls come from this lifecycle
+                        // thread, so the UI sees counts and target rows first.
+                        queue_update(MonitoringMailboxUpdate{session->latest_snapshot(), {}});
                     }
                 } catch (const std::exception& exception) {
                     result.success = false;
@@ -452,20 +519,30 @@ void MonitoringHost::watcher_main(MonitoringMailbox* mailbox) {
     while (!watcher_stop_.load(std::memory_order_acquire)) {
         MonitoringMailboxUpdate update;
         if (!mailbox->wait_take(update, mailbox_poll_interval)) continue;
-        bool should_post = false;
-        {
-            std::lock_guard lock(pending_mutex_);
-            if (update.snapshot) pending_snapshot_ = std::move(update.snapshot);
-            if (!update.alerts.empty()) {
-                pending_alerts_.push_all(std::move(update.alerts));
-            }
-            if ((pending_snapshot_ || !pending_alerts_.empty()) && !update_posted_) {
-                update_posted_ = true;
-                should_post = true;
+        queue_update(std::move(update));
+    }
+}
+
+void MonitoringHost::queue_update(MonitoringMailboxUpdate update) {
+    bool should_post = false;
+    {
+        std::lock_guard lock(pending_mutex_);
+        if (update.snapshot) {
+            const std::uint64_t sequence = update.snapshot->sequence;
+            if (sequence == 0 || sequence > last_snapshot_sequence_) {
+                pending_snapshot_ = std::move(update.snapshot);
+                if (sequence != 0) last_snapshot_sequence_ = sequence;
             }
         }
-        if (should_post) post(update_message_);
+        if (!update.alerts.empty()) {
+            pending_alerts_.push_all(std::move(update.alerts));
+        }
+        if ((pending_snapshot_ || !pending_alerts_.empty()) && !update_posted_) {
+            update_posted_ = true;
+            should_post = true;
+        }
     }
+    if (should_post) post(update_message_);
 }
 
 void MonitoringHost::set_status(HostPhase phase, bool session_ready, bool monitoring_running,

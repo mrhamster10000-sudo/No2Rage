@@ -1,13 +1,16 @@
 #include "mnm/app/monitoring_session.hpp"
+#include "mnm/app/dashboard_model.hpp"
 #include "mnm/infrastructure/history_reader.hpp"
 
 #include <sqlite3.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -161,7 +164,9 @@ struct RawDb {
     }
     int scalar(const char* sql) {
         sqlite3_stmt* stmt = nullptr;
-        check(sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) == SQLITE_OK, "raw prepare failed");
+        if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+            throw std::runtime_error(std::string("raw prepare failed for ") + sql + ": " + sqlite3_errmsg(db));
+        }
         const int rc = sqlite3_step(stmt);
         const int result = rc == SQLITE_ROW ? sqlite3_column_int(stmt, 0) : -1;
         sqlite3_finalize(stmt);
@@ -214,11 +219,24 @@ class RecordingSound final : public AlertSoundNotifier {
 public:
     bool notify(const AlertEvent&) override {
         ++calls;
+        threads.push_back(std::this_thread::get_id());
         if (throw_error) throw std::runtime_error("sound unavailable");
         return true;
     }
     std::atomic<int> calls{0};
     bool throw_error = false;
+    std::vector<std::thread::id> threads;
+};
+
+class RecordingVisual final : public AlertVisualNotifier {
+public:
+    bool notify(const AlertEvent&) override {
+        ++calls;
+        threads.push_back(std::this_thread::get_id());
+        return true;
+    }
+    int calls = 0;
+    std::vector<std::thread::id> threads;
 };
 
 class ActionSound final : public AlertSoundNotifier {
@@ -255,6 +273,15 @@ void expect_throws(Function&& function, const char* why) {
         threw = true;
     }
     check(threw, why);
+}
+
+bool same_alert_config(const AlertConfig& left, const AlertConfig& right) {
+    return left.cooldown == right.cooldown && left.sound_enabled == right.sound_enabled &&
+           left.visual_enabled == right.visual_enabled &&
+           left.rules.consecutive_timeouts == right.rules.consecutive_timeouts &&
+           left.rules.packet_loss_percent == right.rules.packet_loss_percent &&
+           left.rules.average_jitter == right.rules.average_jitter &&
+           left.rules.connection_recovery == right.rules.connection_recovery;
 }
 
 void test_mailbox_coalesces_snapshots_and_keeps_alerts() {
@@ -657,6 +684,461 @@ void test_target_commands_apply_live_without_restart() {
           "stored probe results must match accepted live cycle outcomes");
 }
 
+void test_alert_config_applies_live_without_restart_or_cycle_reset() {
+    Scratch scratch;
+    const auto db = scratch.dir / "alert-config.db";
+    ManualClock clock{base};
+    std::atomic<int> a_calls{0};
+    FakeProbeSource source([&](const ProbeRequest& request, std::stop_token) {
+        const int call = ++a_calls;
+        if (call <= 2 || call == 4) return ProbeResult{request.target, ProbeStatus::Timeout};
+        return ProbeResult{request.target, ProbeStatus::Success, 7ms};
+    });
+    RecordingSound sound;
+    RecordingVisual visual;
+    MonitoringSessionConfig config;
+    config.database_path = db;
+    config.interval = 250ms;
+    config.probe_source = &source;
+    config.clock = &clock;
+    config.alert_sound = &sound;
+    config.alert_visual = &visual;
+    config.alerts.rules.consecutive_timeouts = 2;
+    config.alerts.rules.packet_loss_percent = 0.0;
+    config.alerts.rules.average_jitter = ProbeLatency{0};
+    config.alerts.rules.connection_recovery = true;
+    config.alerts.cooldown = 60s;
+    config.alerts.sound_enabled = true;
+    config.alerts.visual_enabled = false;
+    config.diagnostics.connectivity_failure_threshold = 0;
+    config.diagnostics.simultaneous_failure_threshold = 0;
+    config.diagnostics.high_packet_loss_percent = 0.0;
+    config.diagnostics.high_jitter_threshold = ProbeLatency{0};
+    config.diagnostics.high_latency_threshold = ProbeLatency{0};
+
+    MonitoringSession session(config);
+    for (const auto& target : session.targets()) check(session.remove_target(target.id), "cannot remove defaults");
+    session.add_target(Target{"a", "Alpha", "192.0.2.1", true, 300ms});
+    const auto session_id = session.session_id();
+    Collector collected(session.mailbox());
+    check(session.start() && clock.wait_for_deadline_count(1), "alert config test start failed");
+    check(collected.wait_for([&](const MonitoringSnapshot& snapshot) {
+              return snapshot.state == MonitoringRunState::Running && snapshot.cycles_completed == 1 &&
+                     snapshot.session_id == session_id && snapshot.last_cycle_id == std::optional<CycleId>{1};
+          }),
+          "initial alert config cycle missing");
+    const auto* first_a = find_target(collected.latest, "a");
+    check(first_a && first_a->statistics.attempted == 1 && first_a->statistics.timeouts == 1 &&
+              collected.latest.total_alerts == 0 && sound.calls.load() == 0 && visual.calls == 0,
+          "initial offline state or notification fixture mismatch");
+
+    AlertConfig visual_alert = session.alert_config();
+    visual_alert.rules.consecutive_timeouts = 1;
+    visual_alert.cooldown = 30s;
+    visual_alert.sound_enabled = false;
+    visual_alert.visual_enabled = true;
+    const auto sequence_before_config = session.latest_snapshot()->sequence;
+    const std::size_t deadlines_before_config = clock.deadline_count();
+    session.set_alert_config(visual_alert);
+    check(same_alert_config(session.alert_config(), visual_alert), "live alert configuration was not applied");
+    check(session.running() && session.session_id() == session_id &&
+              clock.deadline_count() == deadlines_before_config,
+          "live alert configuration restarted the worker or changed the session");
+    check(collected.wait_for([&](const MonitoringSnapshot& snapshot) {
+              return snapshot.sequence > sequence_before_config && snapshot.session_id == session_id &&
+                     snapshot.cycles_completed == 1 && snapshot.last_cycle_id == std::optional<CycleId>{1};
+          }),
+          "live alert configuration did not publish a continuity-preserving snapshot");
+    const auto* reconfigured_a = find_target(collected.latest, "a");
+    check(reconfigured_a && reconfigured_a->statistics.attempted == 1 &&
+              reconfigured_a->statistics.timeouts == 1 && collected.latest.total_alerts == 0,
+          "live alert configuration reset cycle statistics or alert history");
+
+    // The lowered timeout threshold and switched notification channel must take
+    // effect in this already-running worker, not only in the stored configuration.
+    clock.release_wait(0);
+    check(clock.wait_for_deadline_count(2), "cycle after live alert reconfiguration did not finish");
+    check(collected.wait_for([&](const MonitoringSnapshot& snapshot) {
+              return snapshot.cycles_completed == 2 && snapshot.total_alerts == 1;
+          }),
+          "live-configured timeout alert was not emitted");
+    check(session.running() && session.session_id() == session_id &&
+              collected.latest.last_cycle_id == std::optional<CycleId>{2} &&
+              collected.alerts.size() == 1 && collected.alerts[0].sequence == 1 &&
+              collected.latest.recent_alerts.size() == 1 &&
+              collected.latest.recent_alerts[0].alert.type == AlertType::ConsecutiveTimeouts &&
+              sound.calls.load() == 0 && visual.calls == 1 && visual.threads.size() == 1,
+          "live-configured rules or notification channel were not used");
+
+    AlertConfig sound_recovery = visual_alert;
+    sound_recovery.rules.consecutive_timeouts = 3;
+    sound_recovery.cooldown = 12s;
+    sound_recovery.sound_enabled = true;
+    sound_recovery.visual_enabled = false;
+    const auto sequence_before_second_config = session.latest_snapshot()->sequence;
+    const std::size_t deadlines_before_second_config = clock.deadline_count();
+    session.set_alert_config(sound_recovery);
+    check(same_alert_config(session.alert_config(), sound_recovery), "second live alert configuration was not applied");
+    check(session.running() && session.session_id() == session_id &&
+              clock.deadline_count() == deadlines_before_second_config,
+          "second live alert configuration restarted the worker or changed the session");
+    check(collected.wait_for([&](const MonitoringSnapshot& snapshot) {
+              return snapshot.sequence > sequence_before_second_config && snapshot.session_id == session_id &&
+                     snapshot.cycles_completed == 2 && snapshot.total_alerts == 1;
+          }),
+          "second live alert configuration lost cycle or alert continuity");
+    const auto* second_a = find_target(collected.latest, "a");
+    check(second_a && second_a->statistics.attempted == 2 && second_a->statistics.timeouts == 2,
+          "second live alert configuration reset runtime statistics");
+
+    const auto before_invalid = session.latest_snapshot();
+    check(before_invalid.has_value(), "running snapshot missing before invalid alert configuration");
+    const auto reject_invalid = [&](AlertConfig invalid, const char* why) {
+        expect_throws<std::invalid_argument>([&] { session.set_alert_config(invalid); }, why);
+        const auto current = session.latest_snapshot();
+        check(same_alert_config(session.alert_config(), sound_recovery) && current &&
+                  current->sequence == before_invalid->sequence && current->session_id == session_id &&
+                  current->cycles_completed == 2 && current->last_cycle_id == std::optional<CycleId>{2} &&
+                  current->total_alerts == 1 && session.running() &&
+                  clock.deadline_count() == deadlines_before_second_config,
+              "invalid alert configuration mutated or interrupted the running session");
+    };
+    AlertConfig bad = sound_recovery;
+    bad.cooldown = -1ms;
+    reject_invalid(bad, "negative live alert cooldown must throw");
+    bad = sound_recovery;
+    bad.rules.packet_loss_percent = 101.0;
+    reject_invalid(bad, "out-of-range live packet loss must throw");
+    bad = sound_recovery;
+    bad.rules.packet_loss_percent = std::numeric_limits<double>::quiet_NaN();
+    reject_invalid(bad, "NaN live packet loss must throw");
+    bad = sound_recovery;
+    bad.rules.average_jitter = -1ms;
+    reject_invalid(bad, "negative live jitter threshold must throw");
+
+    clock.release_wait(1);
+    check(clock.wait_for_deadline_count(3), "recovery cycle after invalid configurations did not finish");
+    check(collected.wait_for([&](const MonitoringSnapshot& snapshot) {
+              return snapshot.cycles_completed == 3 && snapshot.total_alerts == 2;
+          }),
+          "offline recovery after live reconfiguration was not emitted");
+    const auto* recovered_a = find_target(collected.latest, "a");
+    check(recovered_a && recovered_a->statistics.attempted == 3 &&
+              recovered_a->statistics.successful == 1 && recovered_a->statistics.timeouts == 2 &&
+              collected.latest.last_cycle_id == std::optional<CycleId>{3} &&
+              collected.latest.recent_alerts.size() == 2 &&
+              collected.latest.recent_alerts[1].alert.type == AlertType::ConnectionRecovery &&
+              sound.calls.load() == 1 && sound.threads.size() == 1 && visual.calls == 1 &&
+              visual.threads.size() == 1 && sound.threads[0] == visual.threads[0] &&
+              collected.latest.notification_failures == 0,
+          "live configuration lost offline state, switched workers, or used the wrong notification channel");
+
+    // The raised timeout threshold also applies without replacing the runtime.
+    clock.release_wait(2);
+    check(clock.wait_for_deadline_count(4), "continuity cycle after live alert configuration did not finish");
+    check(collected.wait_for([](const MonitoringSnapshot& snapshot) { return snapshot.cycles_completed == 4; }),
+          "post-recovery continuity snapshot missing");
+    const auto* final_a = find_target(collected.latest, "a");
+    check(final_a && final_a->statistics.attempted == 4 && final_a->statistics.successful == 1 &&
+              final_a->statistics.timeouts == 3 && collected.latest.last_cycle_id == std::optional<CycleId>{4} &&
+              collected.latest.total_alerts == 2 && collected.latest.recent_alerts.size() == 2 &&
+              collected.alerts.size() == 2 && collected.alerts[0].sequence == 1 &&
+              collected.alerts[1].sequence == 2 && sound.calls.load() == 1 && visual.calls == 1 &&
+              session.running() && session.session_id() == session_id && clock.deadline_count() == 4 &&
+              a_calls.load() == 4,
+          "live alert configuration changed cycle continuity, alert sequences, or the active threshold");
+
+    session.stop();
+    check(!session.running(), "alert config test stop failed");
+    const auto stopped = session.latest_snapshot();
+    check(stopped && stopped->cycles_completed == 4 && stopped->session_id == session_id &&
+              stopped->total_alerts == 2,
+          "stop after live alert reconfiguration lost final state");
+    check(session.shutdown(), "alert config test shutdown failed");
+    RawDb verify(db, SQLITE_OPEN_READONLY);
+    check(verify.scalar("SELECT count(*) FROM app_sessions") == 1 &&
+              verify.scalar("SELECT count(*) FROM app_sessions WHERE clean=1 AND end_utc_ms IS NOT NULL") == 1 &&
+              verify.scalar("SELECT count(*) FROM monitor_cycles") == 4 &&
+              verify.scalar("SELECT count(DISTINCT cycle_id) FROM monitor_cycles") == 4 &&
+              verify.scalar("SELECT count(DISTINCT session_fk) FROM monitor_cycles") == 1 &&
+              verify.scalar("SELECT count(*) FROM probe_results") == 4,
+          "live alert reconfiguration created a new session or broke stored cycle continuity");
+}
+
+void test_live_target_cleanup_preserves_history_and_unrelated_state() {
+    Scratch scratch;
+    const auto db = scratch.dir / "live-cleanup.db";
+    ManualClock clock{base};
+    std::atomic<int> a_calls{0};
+    std::atomic<int> b_calls{0};
+    std::atomic<int> c_calls{0};
+    std::atomic<int> edited_c_calls{0};
+    FakeProbeSource source([&](const ProbeRequest& request, std::stop_token) {
+        if (request.target == "192.0.2.1") {
+            const int call = ++a_calls;
+            if (call == 1 || call == 3) return ProbeResult{request.target, ProbeStatus::Timeout};
+            return ProbeResult{request.target, ProbeStatus::Success, 10ms};
+        }
+        if (request.target == "192.0.2.2") {
+            ++b_calls;
+            return ProbeResult{request.target, ProbeStatus::Success, 20ms};
+        }
+        if (request.target == "192.0.2.3") {
+            ++c_calls;
+            return ProbeResult{request.target, ProbeStatus::Success, 30ms};
+        }
+        ++edited_c_calls;
+        return ProbeResult{request.target, ProbeStatus::Success, 12ms};
+    });
+
+    MonitoringSessionConfig config;
+    config.database_path = db;
+    config.interval = 250ms;
+    config.probe_source = &source;
+    config.clock = &clock;
+    config.alerts.sound_enabled = false;
+    config.alerts.visual_enabled = false;
+    config.alerts.cooldown = 60s;
+    config.alerts.rules.consecutive_timeouts = 1;
+    config.alerts.rules.packet_loss_percent = 0.0;
+    config.alerts.rules.average_jitter = ProbeLatency{0};
+    config.alerts.rules.connection_recovery = true;
+    config.diagnostics.connectivity_failure_threshold = 1;
+    config.diagnostics.simultaneous_failure_threshold = 0;
+    config.diagnostics.high_packet_loss_percent = 0.0;
+    config.diagnostics.high_jitter_threshold = ProbeLatency{0};
+    config.diagnostics.high_latency_threshold = 15ms;
+    config.diagnostics.min_latency_successes = 1;
+
+    MonitoringSession session(config);
+    for (const auto& target : session.targets()) check(session.remove_target(target.id), "cannot remove defaults");
+    session.add_target(Target{"a", "Alpha", "192.0.2.1", true, 300ms});
+    session.add_target(Target{"b", "Beta", "192.0.2.2", true, 300ms});
+    const auto session_id = session.session_id();
+
+    DashboardModel model;
+    check(model.apply(*session.latest_snapshot()), "initial stopped snapshot rejected");
+    Collector collected(session.mailbox());
+    auto has_target_finding = [](const MonitoringSnapshot& snapshot, std::string_view id) {
+        return std::any_of(snapshot.diagnostics.begin(), snapshot.diagnostics.end(),
+                           [&](const DiagnosticFinding& finding) { return finding.scope_id == id; });
+    };
+    auto has_active_finding = [&](const MonitoringSnapshot& snapshot, std::string_view id) {
+        return std::any_of(snapshot.diagnostics.begin(), snapshot.diagnostics.end(),
+                           [&](const DiagnosticFinding& finding) {
+                               return finding.scope_id == id && finding.state == DiagnosticState::Active;
+                           });
+    };
+
+    check(session.start(), "live cleanup test start failed");
+    check(clock.wait_for_deadline_count(1), "live cleanup first cycle did not finish");
+    check(collected.wait_for([](const MonitoringSnapshot& s) { return s.cycles_completed == 1; }),
+          "live cleanup first snapshot missing");
+    check(model.apply(collected.latest), "live cleanup first snapshot rejected by dashboard");
+    const auto* initial_a = find_target(collected.latest, "a");
+    const auto* initial_b = find_target(collected.latest, "b");
+    check(initial_a && initial_b && initial_a->statistics.attempted == 1 &&
+              initial_a->last_probe && initial_a->last_probe->status == ProbeStatus::Timeout &&
+              initial_b->statistics.attempted == 1 && initial_b->statistics.successful == 1 &&
+              has_active_finding(collected.latest, "a") && has_active_finding(collected.latest, "b"),
+          "initial statistics/diagnostic fixtures missing");
+    check(collected.latest.total_alerts == 1 && collected.alerts.size() == 1 &&
+              collected.alerts[0].alert.type == AlertType::ConsecutiveTimeouts,
+          "initial alert fixture missing");
+    check(model.find_ping_history("a")->samples.size() == 1 &&
+              model.find_ping_history("b")->samples.size() == 1,
+          "initial chart history missing");
+    const auto b_latency = initial_b->last_probe->latency;
+    const auto samples_before_disable = HistoryReader(db).load_samples().size();
+    check(samples_before_disable == 2, "initial stored samples missing");
+
+    // An identical edit must not publish, clear diagnostics, reset statistics,
+    // change alert state or invalidate the running cycle.
+    const Target identical_a = initial_a->target;
+    const auto sequence_before_noop = session.latest_snapshot()->sequence;
+    session.edit_target(identical_a);
+    check(session.latest_snapshot()->sequence == sequence_before_noop && session.running() &&
+              clock.deadline_count() == 1 && has_active_finding(*session.latest_snapshot(), "a") &&
+              find_target(*session.latest_snapshot(), "a")->statistics.attempted == 1,
+          "identical edit was not a successful no-op");
+
+    // Disabling preserves the disabled target's measured samples and alert
+    // history, but removes its live diagnostics/alert-rule state immediately.
+    check(session.set_enabled("a", false), "active disable failed");
+    auto snapshot = session.latest_snapshot();
+    auto* disabled_a = snapshot ? find_target(*snapshot, "a") : nullptr;
+    auto* unchanged_b = snapshot ? find_target(*snapshot, "b") : nullptr;
+    check(snapshot && snapshot->state == MonitoringRunState::Running && snapshot->cycles_completed == 1 &&
+              snapshot->last_cycle_id == std::optional<CycleId>{1} && disabled_a && unchanged_b &&
+              !disabled_a->target.enabled && disabled_a->statistics.attempted == 1 &&
+              disabled_a->statistics.timeouts == 1 && disabled_a->last_probe &&
+              disabled_a->last_probe->status == ProbeStatus::Timeout &&
+              unchanged_b->statistics.attempted == 1 && unchanged_b->last_probe &&
+              unchanged_b->last_probe->latency == b_latency && !has_target_finding(*snapshot, "a") &&
+              has_active_finding(*snapshot, "b") && snapshot->total_alerts == 1 &&
+              snapshot->recent_alerts.size() == 1 && collected.alerts.size() == 1,
+          "disable cleanup changed history/unrelated state or left target diagnostics");
+    check(model.apply(*snapshot) && model.active_target_count() == 1 &&
+              model.find_ping_history("a")->samples.size() == 1 &&
+              model.find_ping_history("b")->samples.size() == 1 &&
+              HistoryReader(db).load_samples().size() == samples_before_disable,
+          "disable changed live/stored sample history");
+    check(session.running() && session.session_id() == session_id && clock.deadline_count() == 1,
+          "disable restarted the session or worker");
+
+    // A new target is visible/countable immediately but waits for the next
+    // safely snapshotted cycle. Existing targets and histories stay intact.
+    session.add_target(Target{"c", "Gamma", "192.0.2.3", true, 300ms});
+    snapshot = session.latest_snapshot();
+    const auto* added_c = snapshot ? find_target(*snapshot, "c") : nullptr;
+    check(snapshot && snapshot->cycles_completed == 1 && snapshot->last_cycle_id == std::optional<CycleId>{1} &&
+              added_c && added_c->statistics.attempted == 0 &&
+              added_c->status == ConnectionStatus::Pending && !added_c->last_probe &&
+              find_target(*snapshot, "a")->statistics.attempted == 1 &&
+              find_target(*snapshot, "b")->statistics.attempted == 1 && session.running() &&
+              clock.deadline_count() == 1,
+          "active addition did not apply immediately without restarting monitoring");
+    check(model.apply(*snapshot) && model.active_target_count() == 2 &&
+              model.find_ping_history("a")->samples.size() == 1 &&
+              model.find_ping_history("b")->samples.size() == 1 &&
+              model.find_ping_history("c")->samples.empty(),
+          "active addition changed unrelated history/live count incorrectly");
+
+    clock.release_wait(0);
+    check(clock.wait_for_deadline_count(2), "second live cleanup cycle did not finish");
+    check(collected.wait_for([](const MonitoringSnapshot& s) { return s.cycles_completed == 2; }),
+          "second live cleanup snapshot missing");
+    check(model.apply(collected.latest), "second live cleanup dashboard snapshot rejected");
+    const auto* cycle2_a = find_target(collected.latest, "a");
+    const auto* cycle2_b = find_target(collected.latest, "b");
+    const auto* cycle2_c = find_target(collected.latest, "c");
+    check(cycle2_a && cycle2_b && cycle2_c && cycle2_a->statistics.attempted == 1 &&
+              cycle2_b->statistics.attempted == 2 && cycle2_c->statistics.attempted == 1 &&
+              cycle2_c->statistics.successful == 1 && collected.latest.last_cycle_id == std::optional<CycleId>{2} &&
+              a_calls.load() == 1 && b_calls.load() == 2 && c_calls.load() == 1 &&
+              !has_target_finding(collected.latest, "a"),
+          "disabled target was probed or new target missed the next cycle");
+    check(model.find_ping_history("a")->samples.size() == 1 &&
+              model.find_ping_history("b")->samples.size() == 2 &&
+              model.find_ping_history("c")->samples.size() == 1,
+          "second cycle did not preserve/append the correct samples");
+
+    // An enabled-only edit uses the same safe path: measured state is retained,
+    // and the forgotten offline state must not create a stale recovery later.
+    Target enabled_a = cycle2_a->target;
+    enabled_a.enabled = true;
+    session.edit_target(enabled_a);
+    snapshot = session.latest_snapshot();
+    const auto* enabled_a_entry = snapshot ? find_target(*snapshot, "a") : nullptr;
+    check(enabled_a_entry && enabled_a_entry->target.enabled &&
+              enabled_a_entry->statistics.attempted == 1 && enabled_a_entry->last_probe &&
+              enabled_a_entry->last_probe->status == ProbeStatus::Timeout && session.running() &&
+              clock.deadline_count() == 2,
+          "enabled-only edit discarded runtime statistics/history");
+    check(model.apply(*snapshot) && model.active_target_count() == 3 &&
+              model.find_ping_history("a")->samples.size() == 1 &&
+              model.find_ping_history("b")->samples.size() == 2,
+          "enabled-only edit changed chart history/count incorrectly");
+
+    clock.release_wait(1);
+    check(clock.wait_for_deadline_count(3), "third live cleanup cycle did not finish");
+    check(collected.wait_for([](const MonitoringSnapshot& s) { return s.cycles_completed == 3; }),
+          "third live cleanup snapshot missing");
+    check(model.apply(collected.latest), "third live cleanup dashboard snapshot rejected");
+    check(a_calls.load() == 2 && find_target(collected.latest, "a")->statistics.successful == 1 &&
+              collected.latest.total_alerts == 1 && collected.alerts.size() == 1 &&
+              !has_target_finding(collected.latest, "a"),
+          "forgotten alert/diagnostic state reappeared as a stale recovery");
+    check(model.find_ping_history("a")->samples.size() == 2 &&
+              model.find_ping_history("b")->samples.size() == 3 &&
+              model.find_ping_history("c")->samples.size() == 2,
+          "re-enabled target did not continue the existing sample history");
+
+    // A real definition edit clears only that target's runtime diagnostic state.
+    // Old SQLite samples remain; unrelated runtime/chart state is untouched.
+    const auto samples_before_edit = HistoryReader(db).load_samples().size();
+    session.edit_target(Target{"c", "Gamma Edited", "192.0.2.33", true, 200ms});
+    snapshot = session.latest_snapshot();
+    const auto* edited_c = snapshot ? find_target(*snapshot, "c") : nullptr;
+    const auto* edit_a = snapshot ? find_target(*snapshot, "a") : nullptr;
+    const auto* edit_b = snapshot ? find_target(*snapshot, "b") : nullptr;
+    check(edited_c && edited_c->target.display_name == "Gamma Edited" &&
+              edited_c->target.ipv4 == "192.0.2.33" && edited_c->statistics.attempted == 0 &&
+              !edited_c->last_probe && edit_a && edit_b && edit_a->statistics.attempted == 2 &&
+              edit_b->statistics.attempted == 3 && !has_target_finding(*snapshot, "c") &&
+              has_active_finding(*snapshot, "b") && snapshot->total_alerts == 1 &&
+              snapshot->recent_alerts.size() == 1 && HistoryReader(db).load_samples().size() == samples_before_edit,
+          "reconfiguration cleanup lost unrelated/stored history or left target diagnostics");
+    check(model.apply(*snapshot) && model.find_ping_history("a")->samples.size() == 2 &&
+              model.find_ping_history("b")->samples.size() == 3,
+          "reconfiguration changed unrelated chart history");
+
+    clock.release_wait(2);
+    check(clock.wait_for_deadline_count(4), "fourth live cleanup cycle did not finish");
+    check(collected.wait_for([](const MonitoringSnapshot& s) { return s.cycles_completed == 4; }),
+          "fourth live cleanup snapshot missing");
+    check(model.apply(collected.latest), "fourth live cleanup dashboard snapshot rejected");
+    check(edited_c_calls.load() == 1 && find_target(collected.latest, "c")->statistics.attempted == 1 &&
+              a_calls.load() == 3 && find_target(collected.latest, "a")->statistics.timeouts == 2 &&
+              collected.latest.total_alerts == 2 && collected.latest.recent_alerts.size() == 2 &&
+              collected.alerts.size() == 2 && collected.latest.recent_alerts[1].alert.target_id == "a" &&
+              collected.latest.recent_alerts[1].alert.type == AlertType::ConsecutiveTimeouts &&
+              has_active_finding(collected.latest, "a"),
+          "reconfigured target or forgotten cooldown/diagnostic state behaved incorrectly");
+
+    const auto sequence_before_active_noop = session.latest_snapshot()->sequence;
+    session.edit_target(find_target(collected.latest, "a")->target);
+    check(session.latest_snapshot()->sequence == sequence_before_active_noop &&
+              has_active_finding(*session.latest_snapshot(), "a") &&
+              find_target(*session.latest_snapshot(), "a")->statistics.attempted == 3 &&
+              collected.latest.total_alerts == 2,
+          "identical edit cleared live diagnostic state or reset runtime statistics");
+
+    // Active removal drops the target and its live diagnostic/alert state, not
+    // prior stored samples or alert history, and does not disturb other targets.
+    const auto stored_before_remove = HistoryReader(db).load_samples().size();
+    check(session.remove_target("a"), "active removal failed");
+    snapshot = session.latest_snapshot();
+    const auto* removal_b = snapshot ? find_target(*snapshot, "b") : nullptr;
+    const auto* removal_c = snapshot ? find_target(*snapshot, "c") : nullptr;
+    check(snapshot && !find_target(*snapshot, "a") && removal_b && removal_c &&
+              snapshot->state == MonitoringRunState::Running && snapshot->cycles_completed == 4 &&
+              snapshot->last_cycle_id == std::optional<CycleId>{4} &&
+              removal_b->statistics.attempted == 4 && removal_c->statistics.attempted == 1 &&
+              !has_target_finding(*snapshot, "a") && has_active_finding(*snapshot, "b") &&
+              snapshot->total_alerts == 2 && snapshot->recent_alerts.size() == 2 &&
+              collected.alerts.size() == 2 && HistoryReader(db).load_samples().size() == stored_before_remove,
+          "active removal lost stored/alert history or changed unrelated target state");
+    check(model.apply(*snapshot) && model.active_target_count() == 2 && !model.find_ping_history("a") &&
+              model.find_ping_history("b")->samples.size() == 4 &&
+              model.find_ping_history("c")->samples.size() == 1,
+          "active removal changed unrelated chart history/count incorrectly");
+    check(session.running() && session.session_id() == session_id && clock.deadline_count() == 4,
+          "active removal restarted the session or worker");
+
+    clock.release_wait(3);
+    check(clock.wait_for_deadline_count(5), "fifth live cleanup cycle did not finish");
+    check(collected.wait_for([](const MonitoringSnapshot& s) { return s.cycles_completed == 5; }),
+          "fifth live cleanup snapshot missing");
+    check(model.apply(collected.latest), "fifth live cleanup dashboard snapshot rejected");
+    check(!find_target(collected.latest, "a") && find_target(collected.latest, "b")->statistics.attempted == 5 &&
+              find_target(collected.latest, "c")->statistics.attempted == 2 && a_calls.load() == 3 &&
+              collected.latest.last_cycle_id == std::optional<CycleId>{5} && session.running() &&
+              session.session_id() == session_id && model.active_target_count() == 2,
+          "removed target was probed or cycle/session continuity was lost");
+
+    session.stop();
+    check(session.shutdown(), "live cleanup test shutdown failed");
+    RawDb verify(db, SQLITE_OPEN_READONLY);
+    check(verify.scalar("SELECT count(*) FROM monitor_cycles") == 5 &&
+              verify.scalar("SELECT count(*) FROM probe_results") == 12 &&
+              verify.scalar("SELECT count(*) FROM probe_results WHERE target_id='a'") == 3 &&
+              verify.scalar("SELECT count(*) FROM targets") == 2 &&
+              verify.scalar("SELECT count(*) FROM targets WHERE id='a'") == 0 &&
+              HistoryReader(db).load_samples().size() == 12,
+          "live target changes deleted stored samples or persisted incorrect target data");
+}
+
 void test_stale_inflight_results_are_discarded() {
     enum class Mutation { Delete, Edit, Disable, DisableThenEnable };
     const std::pair<Mutation, const char*> cases[] = {
@@ -783,6 +1265,163 @@ void test_stale_inflight_results_are_discarded() {
     }
 }
 
+void test_identical_edit_keeps_inflight_result_current() {
+    Scratch scratch;
+    const auto db = scratch.dir / "identical-inflight.db";
+    ManualClock clock{base};
+    GatedProbeSource source("192.0.2.1");
+    MonitoringSessionConfig config;
+    config.database_path = db;
+    config.interval = 250ms;
+    config.probe_source = &source;
+    config.clock = &clock;
+    config.alerts.sound_enabled = false;
+    config.alerts.visual_enabled = false;
+    config.alerts.rules.consecutive_timeouts = 0;
+    config.alerts.rules.packet_loss_percent = 0.0;
+    config.alerts.rules.average_jitter = ProbeLatency{0};
+    config.alerts.rules.connection_recovery = false;
+    config.diagnostics.connectivity_failure_threshold = 0;
+    config.diagnostics.simultaneous_failure_threshold = 0;
+    config.diagnostics.high_packet_loss_percent = 0.0;
+    config.diagnostics.high_jitter_threshold = ProbeLatency{0};
+    config.diagnostics.high_latency_threshold = ProbeLatency{0};
+
+    MonitoringSession session(config);
+    for (const auto& target : session.targets()) check(session.remove_target(target.id), "cannot remove defaults");
+    session.add_target(Target{"a", "Alpha", "192.0.2.1", true, 300ms});
+    session.add_target(Target{"b", "Beta", "192.0.2.2", true, 300ms});
+    const Target identical = find_target(*session.latest_snapshot(), "a")->target;
+    Collector collected(session.mailbox());
+    check(session.start() && source.wait_entered(), "identical in-flight test probe did not start");
+
+    session.edit_target(identical);
+    check(session.running() && clock.deadline_count() == 0, "identical edit interrupted an in-flight cycle");
+    source.release();
+    check(clock.wait_for_deadline_count(1), "cycle after identical edit did not finish");
+    check(collected.wait_for([](const MonitoringSnapshot& s) { return s.cycles_completed == 1; }),
+          "identical in-flight snapshot missing");
+    const auto* a = find_target(collected.latest, "a");
+    const auto* b = find_target(collected.latest, "b");
+    check(a && b && a->statistics.attempted == 1 && a->statistics.timeouts == 1 && a->last_probe &&
+              a->last_probe->status == ProbeStatus::Timeout && b->statistics.attempted == 1 &&
+              collected.latest.last_cycle_id == std::optional<CycleId>{1},
+          "identical edit discarded or corrupted an in-flight result");
+
+    session.stop();
+    check(session.shutdown(), "identical in-flight test shutdown failed");
+    RawDb verify(db, SQLITE_OPEN_READONLY);
+    check(verify.scalar("SELECT count(*) FROM monitor_cycles") == 1 &&
+              verify.scalar("SELECT count(*) FROM probe_results") == 2,
+          "identical edit stored an unexpected cycle/result count");
+}
+
+void test_all_disabled_can_add_and_enable_without_restart() {
+    Scratch scratch;
+    const auto db = scratch.dir / "all-disabled.db";
+    ManualClock clock{base};
+    std::atomic<int> a_calls{0};
+    std::atomic<int> b_calls{0};
+    FakeProbeSource source([&](const ProbeRequest& request, std::stop_token) {
+        if (request.target == "192.0.2.1") ++a_calls;
+        if (request.target == "192.0.2.2") ++b_calls;
+        return ProbeResult{request.target, ProbeStatus::Success, 4ms};
+    });
+    MonitoringSessionConfig config;
+    config.database_path = db;
+    config.interval = 250ms;
+    config.probe_source = &source;
+    config.clock = &clock;
+    config.alerts.sound_enabled = false;
+    config.alerts.visual_enabled = false;
+    config.alerts.rules.consecutive_timeouts = 0;
+    config.alerts.rules.packet_loss_percent = 0.0;
+    config.alerts.rules.average_jitter = ProbeLatency{0};
+    config.alerts.rules.connection_recovery = false;
+    config.diagnostics.simultaneous_failure_threshold = 0;
+    config.diagnostics.high_packet_loss_percent = 0.0;
+    config.diagnostics.high_jitter_threshold = ProbeLatency{0};
+    config.diagnostics.high_latency_threshold = ProbeLatency{0};
+
+    MonitoringSession session(config);
+    for (const auto& target : session.targets()) check(session.remove_target(target.id), "cannot remove defaults");
+    session.add_target(Target{"a", "Alpha", "192.0.2.1", true, 100ms});
+    DashboardModel model;
+    check(model.apply(*session.latest_snapshot()), "all-disabled initial snapshot rejected");
+    Collector collected(session.mailbox());
+    const auto session_id = session.session_id();
+    check(session.start() && clock.wait_for_deadline_count(1), "all-disabled test start failed");
+    check(collected.wait_for([](const MonitoringSnapshot& s) { return s.cycles_completed == 1; }) &&
+              model.apply(collected.latest) && model.active_target_count() == 1,
+          "all-disabled first cycle missing");
+
+    check(session.set_enabled("a", false), "last enabled target could not be disabled");
+    check(model.apply(*session.latest_snapshot()) && model.active_target_count() == 0 &&
+              model.find_ping_history("a")->samples.size() == 1 && session.running() &&
+              clock.deadline_count() == 1,
+          "all-disabled state/count was not immediate or lost history");
+    clock.release_wait(0);
+    check(clock.wait_for_deadline_count(2), "empty monitoring cycle did not reach the next safe wait");
+    check(session.latest_snapshot()->cycles_completed == 1 &&
+              session.latest_snapshot()->last_cycle_id == std::optional<CycleId>{1} && a_calls.load() == 1,
+          "all-disabled cycle probed or advanced cycle history");
+
+    session.add_target(Target{"b", "Beta", "192.0.2.2", true, 100ms});
+    auto snapshot = session.latest_snapshot();
+    const auto* added_b = snapshot ? find_target(*snapshot, "b") : nullptr;
+    check(snapshot && added_b && added_b->statistics.attempted == 0 && snapshot->cycles_completed == 1 &&
+              model.apply(*snapshot) && model.active_target_count() == 1 &&
+              model.find_ping_history("a")->samples.size() == 1 &&
+              model.find_ping_history("b")->samples.empty() && session.running() &&
+              clock.deadline_count() == 2,
+          "adding an enabled target from all-disabled state did not apply safely");
+    clock.release_wait(1);
+    check(clock.wait_for_deadline_count(3), "cycle with target added from all-disabled state did not finish");
+    check(collected.wait_for([](const MonitoringSnapshot& s) { return s.cycles_completed == 2; }) &&
+              model.apply(collected.latest) && a_calls.load() == 1 && b_calls.load() == 1 &&
+              find_target(collected.latest, "a")->statistics.attempted == 1 &&
+              find_target(collected.latest, "b")->statistics.attempted == 1,
+          "new target from all-disabled state was not eligible on the next safe cycle");
+
+    check(session.set_enabled("b", false), "second all-disabled transition failed");
+    check(model.apply(*session.latest_snapshot()) && model.active_target_count() == 0 &&
+              model.find_ping_history("b")->samples.size() == 1,
+          "second all-disabled transition lost count/history");
+    clock.release_wait(2);
+    check(clock.wait_for_deadline_count(4), "second empty cycle did not reach the next safe wait");
+    check(session.latest_snapshot()->cycles_completed == 2 && a_calls.load() == 1 && b_calls.load() == 1,
+          "second all-disabled cycle advanced or probed a disabled target");
+
+    check(session.set_enabled("a", true), "enabling from all-disabled state failed");
+    snapshot = session.latest_snapshot();
+    check(snapshot && snapshot->cycles_completed == 2 && model.apply(*snapshot) &&
+              model.active_target_count() == 1 && find_target(*snapshot, "a")->statistics.attempted == 1 &&
+              find_target(*snapshot, "b")->statistics.attempted == 1 &&
+              model.find_ping_history("a")->samples.size() == 1 &&
+              model.find_ping_history("b")->samples.size() == 1 && session.running() &&
+              clock.deadline_count() == 4,
+          "enable from all-disabled state lost statistics/history or restarted monitoring");
+    clock.release_wait(3);
+    check(clock.wait_for_deadline_count(5), "enabled-from-all-disabled cycle did not finish");
+    check(collected.wait_for([](const MonitoringSnapshot& s) { return s.cycles_completed == 3; }) &&
+              model.apply(collected.latest) && a_calls.load() == 2 && b_calls.load() == 1 &&
+              find_target(collected.latest, "a")->statistics.attempted == 2 &&
+              find_target(collected.latest, "b")->statistics.attempted == 1 &&
+              collected.latest.last_cycle_id == std::optional<CycleId>{3} &&
+              model.active_target_count() == 1 && model.find_ping_history("a")->samples.size() == 2 &&
+              model.find_ping_history("b")->samples.size() == 1 && session.running() &&
+              session.session_id() == session_id,
+          "all-disabled add/enable flow did not continue safely in the same session");
+
+    session.stop();
+    check(session.shutdown(), "all-disabled test shutdown failed");
+    RawDb verify(db, SQLITE_OPEN_READONLY);
+    check(verify.scalar("SELECT count(*) FROM monitor_cycles") == 3 &&
+              verify.scalar("SELECT count(*) FROM probe_results") == 3 &&
+              verify.scalar("SELECT count(*) FROM targets") == 2,
+          "all-disabled flow stored unexpected cycle/target history");
+}
+
 void test_storage_and_diagnostic_failures_are_isolated() {
     Scratch scratch;
     const auto db = scratch.dir / "failures.db";
@@ -842,6 +1481,18 @@ void test_storage_and_diagnostic_failures_are_isolated() {
         check(collected.alerts.size() == 2, "alerts were not delivered across failure/recovery");
         check(collected.latest.last_error.find("diagnostics failed") != std::string::npos,
               "diagnostic failure should remain observable");
+
+        // A diagnostic cleanup/query failure must not reject an otherwise valid
+        // live target change or erase the already published alert history.
+        const auto failures_before_cleanup = collected.latest.diagnostic_failures;
+        check(session.set_enabled("a", false), "live disable failed during diagnostic cleanup failure");
+        const auto cleaned = session.latest_snapshot();
+        const auto* disabled_a = cleaned ? find_target(*cleaned, "a") : nullptr;
+        check(cleaned && cleaned->state == MonitoringRunState::Running && disabled_a &&
+                  !disabled_a->target.enabled && cleaned->diagnostic_failures > failures_before_cleanup &&
+                  cleaned->diagnostics.empty() && cleaned->total_alerts == 2 &&
+                  cleaned->recent_alerts.size() == 2 && session.running(),
+              "diagnostic cleanup failure was not isolated from live target management");
     }
     session.stop();
     check(session.shutdown(), "shutdown after isolated failures failed");
@@ -945,6 +1596,55 @@ void test_worker_callback_stop_and_illegal_commands_do_not_deadlock() {
         session.stop();
         check(session.shutdown(), "callback-command shutdown failed");
     }
+    {
+        Scratch callback_scratch;
+        ManualClock callback_clock{base};
+        MonitoringSession* session_ptr = nullptr;
+        std::atomic<bool> stop_returned{false};
+        std::atomic<bool> command_rejected{false};
+        std::atomic<bool> callback_completed{false};
+        FakeProbeSource callback_source([&](const ProbeRequest& request, std::stop_token) {
+            // This runs before the first CycleEvent delivery. The controller's
+            // full-lifetime worker ID must already make stop non-joining and
+            // reject lifecycle/target commands without taking their locks.
+            session_ptr->stop();
+            stop_returned.store(true);
+            try {
+                session_ptr->add_target(Target{"b", "Beta", "192.0.2.2"});
+            } catch (const std::logic_error&) {
+                command_rejected.store(true);
+            }
+            callback_completed.store(true);
+            return ProbeResult{request.target, ProbeStatus::Cancelled};
+        });
+        MonitoringSessionConfig config;
+        config.database_path = callback_scratch.dir / "probe-callback.db";
+        config.interval = 250ms;
+        config.probe_source = &callback_source;
+        config.clock = &callback_clock;
+        config.alerts.sound_enabled = false;
+        config.alerts.visual_enabled = false;
+        config.alerts.rules.consecutive_timeouts = 0;
+        config.alerts.rules.packet_loss_percent = 0.0;
+        config.alerts.rules.average_jitter = ProbeLatency{0};
+        config.alerts.rules.connection_recovery = false;
+        MonitoringSession session(config);
+        session_ptr = &session;
+        for (const auto& target : session.targets()) check(session.remove_target(target.id), "cannot remove defaults");
+        session.add_target(Target{"a", "Alpha", "192.0.2.1", true, 100ms});
+        check(session.start(), "probe callback test start failed");
+        const auto deadline = std::chrono::steady_clock::now() + wait_limit;
+        while (!callback_completed.load() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(1ms);
+        }
+        check(callback_completed.load() && stop_returned.load() && command_rejected.load(),
+              "probe callback worker identity was not protected for the full run");
+        session.stop();
+        check(!session.running() && session.targets().size() == 1 &&
+                  session.targets()[0].id == "a",
+              "probe callback stop/command handling deadlocked or changed the catalog");
+        check(session.shutdown(), "probe callback test shutdown failed");
+    }
 }
 
 void test_concurrent_commands_and_readers() {
@@ -1036,6 +1736,136 @@ void test_concurrent_commands_and_readers() {
               verify.scalar("SELECT count(*) FROM monitor_cycles"),
           "concurrent test produced duplicate cycle IDs within the session");
 }
+
+void test_concurrent_live_target_changes_preserve_unrelated_target() {
+    Scratch scratch;
+    const auto db = scratch.dir / "concurrent-live-targets.db";
+    ManualClock clock{base};
+    GatedProbeSource source("192.0.2.1");
+    MonitoringSessionConfig config;
+    config.database_path = db;
+    config.interval = 250ms;
+    config.probe_source = &source;
+    config.clock = &clock;
+    config.alerts.sound_enabled = false;
+    config.alerts.visual_enabled = false;
+    config.alerts.rules.consecutive_timeouts = 0;
+    config.alerts.rules.packet_loss_percent = 0.0;
+    config.alerts.rules.average_jitter = ProbeLatency{0};
+    config.alerts.rules.connection_recovery = false;
+    config.diagnostics.connectivity_failure_threshold = 0;
+    config.diagnostics.simultaneous_failure_threshold = 0;
+    config.diagnostics.high_packet_loss_percent = 0.0;
+    config.diagnostics.high_jitter_threshold = ProbeLatency{0};
+    config.diagnostics.high_latency_threshold = ProbeLatency{0};
+
+    MonitoringSession session(config);
+    for (const auto& target : session.targets()) check(session.remove_target(target.id), "cannot remove defaults");
+    session.add_target(Target{"a", "Alpha", "192.0.2.1", true, 100ms});
+    session.add_target(Target{"b", "Beta", "192.0.2.2", true, 100ms});
+    const auto session_id = session.session_id();
+    check(session.start() && source.wait_entered(), "concurrent live-target probe did not start");
+
+    std::atomic<bool> failed{false};
+    std::atomic<bool> stop_readers{false};
+    std::vector<std::thread> workers;
+    for (int worker_index = 0; worker_index < 2; ++worker_index) {
+        workers.emplace_back([&, worker_index] {
+            try {
+                for (int i = 0; i < 12; ++i) {
+                    const std::string id = "dyn-" + std::to_string(worker_index) + "-" + std::to_string(i);
+                    const std::string address =
+                        "192.0.2." + std::to_string(20 + worker_index * 20 + i);
+                    Target target{id, "Dynamic " + id, address, true, 100ms};
+                    session.add_target(target);
+                    check(session.set_enabled(id, false), "concurrent live disable failed");
+                    check(session.set_enabled(id, true), "concurrent live enable failed");
+                    target.display_name = "Edited " + id;
+                    target.timeout = 150ms;
+                    session.edit_target(target);
+                    check(session.remove_target(id), "concurrent live remove failed");
+                }
+            } catch (...) {
+                failed.store(true);
+            }
+        });
+    }
+    workers.emplace_back([&] {
+        try {
+            for (int i = 0; i < 24; ++i) {
+                check(session.set_enabled("a", i % 2 == 0), "concurrent stable-target toggle failed");
+            }
+            check(session.set_enabled("a", true), "concurrent stable-target restore failed");
+        } catch (...) {
+            failed.store(true);
+        }
+    });
+    workers.emplace_back([&] {
+        try {
+            DashboardModel model;
+            std::size_t previous_b_samples = 0;
+            while (!stop_readers.load()) {
+                const auto snapshot = session.latest_snapshot();
+                check(snapshot.has_value(), "concurrent live snapshot missing");
+                const auto* b = find_target(*snapshot, "b");
+                check(b && b->target.enabled, "unrelated target disappeared or was disabled");
+                if (b->statistics.attempted > 0) {
+                    check(b->statistics.successful == b->statistics.attempted && b->last_probe &&
+                              b->last_probe->status == ProbeStatus::Success,
+                          "unrelated target runtime data changed during concurrent mutations");
+                }
+                if (model.apply(*snapshot)) {
+                    const auto* history = model.find_ping_history("b");
+                    check(history && history->samples.size() >= previous_b_samples,
+                          "unrelated target chart history was reset during concurrent mutations");
+                    previous_b_samples = history->samples.size();
+                }
+                const auto targets = session.targets();
+                check(!targets.empty(), "concurrent live target list disappeared");
+            }
+        } catch (...) {
+            failed.store(true);
+        }
+    });
+
+    // Complete the initially gated cycle and drive four more cycles while the
+    // add/edit/enable/remove workers and readers are active.
+    source.release();
+    for (std::size_t i = 0; i < 4; ++i) {
+        check(clock.wait_for_deadline_count(i + 1), "concurrent live-target cycle did not finish");
+        clock.release_wait(i);
+    }
+    check(clock.wait_for_deadline_count(5), "concurrent live-target final cycle did not finish");
+    for (std::size_t i = 0; i < 3; ++i) workers[i].join();
+    stop_readers.store(true);
+    workers[3].join();
+    check(!failed.load(), "concurrent live target commands/readers failed");
+
+    const auto snapshot = session.latest_snapshot();
+    const auto* b = snapshot ? find_target(*snapshot, "b") : nullptr;
+    const auto* a = snapshot ? find_target(*snapshot, "a") : nullptr;
+    check(snapshot && snapshot->state == MonitoringRunState::Running &&
+              snapshot->cycles_completed == 5 && snapshot->last_cycle_id == std::optional<CycleId>{5} &&
+              snapshot->targets.size() == 2 && a && a->target.enabled && b && b->target.enabled &&
+              b->statistics.attempted == 5 && b->statistics.successful == 5 && b->last_probe &&
+              b->last_probe->status == ProbeStatus::Success && session.running() &&
+              session.session_id() == session_id,
+          "concurrent live changes restarted monitoring or lost unrelated target continuity");
+    DashboardModel final_model;
+    check(final_model.apply(*snapshot) && final_model.active_target_count() == 2 &&
+              final_model.find_ping_history("b") && final_model.find_ping_history("b")->samples.size() == 1,
+          "final concurrent live count/snapshot mismatch");
+
+    session.stop();
+    check(session.shutdown(), "concurrent live-target shutdown failed");
+    RawDb verify(db, SQLITE_OPEN_READONLY);
+    check(verify.scalar("SELECT count(*) FROM targets") == 2 &&
+              verify.scalar("SELECT count(*) FROM targets WHERE id LIKE 'dyn-%'") == 0 &&
+              verify.scalar("SELECT count(*) FROM monitor_cycles") == 5 &&
+              verify.scalar("SELECT count(DISTINCT cycle_id) FROM monitor_cycles") == 5 &&
+              verify.scalar("SELECT count(*) FROM probe_results WHERE target_id='b' AND status='Success'") == 5,
+          "concurrent live target persistence/history mismatch");
+}
 }
 
 int main() {
@@ -1043,10 +1873,15 @@ int main() {
         test_mailbox_coalesces_snapshots_and_keeps_alerts();
         test_lifecycle_snapshots_alerts_and_diagnostics();
         test_target_commands_apply_live_without_restart();
+        test_alert_config_applies_live_without_restart_or_cycle_reset();
+        test_live_target_cleanup_preserves_history_and_unrelated_state();
         test_stale_inflight_results_are_discarded();
+        test_identical_edit_keeps_inflight_result_current();
+        test_all_disabled_can_add_and_enable_without_restart();
         test_storage_and_diagnostic_failures_are_isolated();
         test_worker_callback_stop_and_illegal_commands_do_not_deadlock();
         test_concurrent_commands_and_readers();
+        test_concurrent_live_target_changes_preserve_unrelated_target();
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

@@ -5,10 +5,12 @@
 
 #include "mnm/app/connection_info_controller.hpp"
 #include "mnm/app/dns_catalog.hpp"
+#include "mnm/app/dns_benchmark.hpp"
 #include "mnm/app/dns_controller.hpp"
 #include "mnm/app/dns_manager.hpp"
 #include "mnm/app/history_quality_controller.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -41,12 +43,25 @@ private:
     void on_dpi_changed(UINT new_dpi, const RECT& suggested) noexcept;
     void on_snapshot_message();
     void on_host_status_message();
+    void record_snapshot_notifications(const MonitoringSnapshot& snapshot);
+    void push_notification(NotificationKind kind, NotificationSeverity severity,
+                           std::wstring title, std::wstring detail);
     void on_history_quality_message();
     void on_host_operation_message();
     void on_connection_info_message();
     void request_connection_info(bool force_refresh);
     void initialize_dns(const std::filesystem::path& data_directory);
+    void initialize_dns_benchmark();
     void on_dns_message();
+    void on_dns_benchmark_message();
+    void open_dns_benchmark();
+    void begin_dns_benchmark(DnsBenchmarkScope scope, std::size_t filtered_index = 0);
+    void cancel_dns_benchmark();
+    void close_dns_benchmark();
+    void scroll_dns_benchmark(long wheel_delta);
+    void set_dns_benchmark_scrollbar_from_y(float y_dip);
+    [[nodiscard]] bool dns_benchmark_point_in_scroll_area(float x_dip,
+                                                          float y_dip) const noexcept;
     void request_dns_load(bool force_refresh);
     void rebuild_dns_catalog_view();
     void sync_dns_snapshot(const DnsManagerSnapshot& snapshot);
@@ -61,6 +76,10 @@ private:
     void delete_dns_catalog_entry();
     void restore_dns_builtins();
     void request_dns_flush();
+    void copy_dns_selection();
+    void scroll_dns_catalog(long wheel_delta);
+    void set_dns_catalog_scrollbar_from_y(float y_dip);
+    bool dns_catalog_point_in_scroll_area(float x_dip, float y_dip) const noexcept;
     void on_char(WPARAM wparam);
     void on_key_down(WPARAM wparam);
     void on_timer(WPARAM wparam);
@@ -69,7 +88,7 @@ private:
     void on_left_button_down(LPARAM lparam);
     void on_left_button_up(LPARAM lparam);
     [[nodiscard]] DashboardHit control_at(LPARAM lparam) const noexcept;
-    void update_hover(DashboardControl control);
+    void update_hover(DashboardControl control, std::size_t index = 0);
     void activate_control(DashboardControl control, std::size_t index);
     void request_start_stop(bool start);
     void request_toggle_monitoring();
@@ -85,6 +104,11 @@ private:
     void apply_target_color(bool use_default, std::uint32_t color);
     void send_settings_save();
     void apply_settings_to_ui(const GuiSettings& settings);
+    void preview_appearance_settings();
+    void apply_effective_motion();
+    GuiNotificationPreference notification_preference(GuiNotificationCategory category) const noexcept;
+    bool should_display_notification(GuiNotificationCategory category) const noexcept;
+    void record_diagnostic_notifications();
     // Lightweight presentation transitions (view switch fade/slide, state
     // change pulse, hover blend). The timer only runs while values move.
     void trigger_view_transition(int direction);
@@ -118,6 +142,8 @@ private:
     std::unique_ptr<HistoryQualityController> history_controller_;
     std::unique_ptr<ConnectionInfoController> connection_controller_;
     std::unique_ptr<DnsController> dns_controller_;
+    std::unique_ptr<DnsBenchmarkSession> dns_benchmark_session_;
+    std::atomic<bool> dns_benchmark_notify_pending_{false};
     DnsCatalog dns_catalog_;
     std::shared_ptr<DnsRollbackStore> dns_rollback_store_;
     std::filesystem::path dns_catalog_path_;
@@ -136,6 +162,11 @@ private:
     DashboardControl focused_control_ = DashboardControl::None;
     std::size_t focused_index_ = 0;
     int last_live_state_ = -1;
+    int last_notification_run_state_ = -1;
+    std::map<std::string, int, std::less<>> last_target_notification_states_;
+    std::map<std::string, int, std::less<>> last_diagnostic_states_;
+    bool system_animations_enabled_ = true;
+    SystemAlertSoundNotifier notification_sound_;
     bool animations_enabled_ = true;
     bool animation_timer_active_ = false;
     std::uint64_t last_animation_tick_ = 0;

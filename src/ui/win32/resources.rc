@@ -1,7 +1,44 @@
+#include <winver.h>
 #include "resource_ids.h"
+#include "mnm_version_numbers.rc"
+
+// Approved No2Rage application icon (bottom-left NR rounded-square artwork).
+IDI_APP_ICON ICON "assets/no2rage_icon.ico"
+
+// Approved No2Rage primary logo (full-color radar + wordmark lockup).
+IDR_BRAND_LOGO RCDATA "assets/no2rage_logo.png"
 
 // Application manifest resource: Per-Monitor V2 DPI awareness and Windows 10/11 compatibility.
 1 24 "app.manifest"
+
+// Windows executable metadata. File/version numbers and version strings come
+// from the generated CMake version fragment.
+1 VERSIONINFO
+FILEVERSION MNM_RC_VERSION
+PRODUCTVERSION MNM_RC_VERSION
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "FileDescription", "No2Rage"
+            VALUE "FileVersion", MNM_RC_VERSION_STRING
+            VALUE "InternalName", "No2Rage"
+            VALUE "OriginalFilename", "No2Rage.exe"
+            VALUE "ProductName", "No2Rage"
+            VALUE "ProductVersion", MNM_RC_VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
 
 // Bundled country flags (packed 64x48 PNGs, see src/app/flag_pack.cpp) and the
 // MIT license text for the flag-icons artwork. Both are embedded so the

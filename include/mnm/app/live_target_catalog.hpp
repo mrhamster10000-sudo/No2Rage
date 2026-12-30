@@ -41,7 +41,8 @@ public:
     LiveTargetCatalog& operator=(const LiveTargetCatalog&) = delete;
 
     // Same validation/exception contract as TargetManager. Returns the new
-    // target revision. storage failures are not handled here.
+    // target revision. An identical edit is a successful no-op that returns the
+    // existing revision. Storage failures are not handled here.
     std::uint64_t add(Target target);
     std::uint64_t edit(const Target& updated);
     bool remove(std::string_view id);

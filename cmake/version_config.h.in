@@ -1,0 +1,9 @@
+#pragma once
+
+// Generated from the CMake project version. Do not edit this template's output
+// directly; cmake/version_config.h.in is populated at configure time.
+#define MNM_APP_VERSION "@PROJECT_VERSION@"
+#define MNM_APP_VERSION_MAJOR @PROJECT_VERSION_MAJOR@
+#define MNM_APP_VERSION_MINOR @PROJECT_VERSION_MINOR@
+#define MNM_APP_VERSION_PATCH @PROJECT_VERSION_PATCH@
+#define MNM_APP_VERSION_TWEAK @MNM_PROJECT_VERSION_TWEAK@

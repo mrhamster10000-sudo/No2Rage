@@ -61,6 +61,21 @@ struct HostOperationResult {
     std::string message;
 };
 
+// Thread-safe GUI alert notifier. The monitoring engine still decides when an
+// alert occurs; this wrapper applies the saved master and per-category sound
+// preferences immediately before playing the existing Windows warning sound.
+class GuiAlertSoundNotifier final : public AlertSoundNotifier {
+public:
+    void configure(bool master_sound, const GuiNotificationPreferences& preferences);
+    bool notify(const AlertEvent& event) override;
+
+private:
+    mutable std::mutex mutex_;
+    bool master_sound_ = true;
+    GuiNotificationPreferences preferences_;
+    SystemAlertSoundNotifier sound_;
+};
+
 // Owns the MonitoringSession and its SQLite/history work on a dedicated worker
 // thread. The UI thread only receives coalesced immutable snapshots and short
 // status/operation notices through PostMessage. Target mutations apply live
@@ -103,6 +118,8 @@ public:
     // pending alert queue (plus its dropped count) for the UI thread.
     [[nodiscard]] MonitoringHostUpdate take_pending_update();
     [[nodiscard]] std::vector<HostOperationResult> take_operation_results();
+    void configure_notification_sound(bool master_sound,
+                                      const GuiNotificationPreferences& preferences);
 
 private:
     enum class CommandType {
@@ -133,6 +150,7 @@ private:
                     std::string message);
     void post(UINT message) const noexcept;
     std::uint64_t enqueue_operation(Command command);
+    void queue_update(MonitoringMailboxUpdate update);
     void post_operation_result(HostOperationResult result);
 
     HWND window_ = nullptr;
@@ -161,14 +179,17 @@ private:
 
     std::mutex pending_mutex_;
     std::optional<MonitoringSnapshot> pending_snapshot_;
+    // Newest mailbox sequence already queued, including snapshots already
+    // drained by the UI. Prevents a delayed watcher batch replacing a target
+    // mutation's newer snapshot.
+    std::uint64_t last_snapshot_sequence_ = 0;
     AlertNoticeQueue pending_alerts_;
     bool update_posted_ = false;
 
     std::mutex operation_mutex_;
     std::vector<HostOperationResult> operation_results_;
 
-    // Existing native notifier reused for GUI sound alerts; AlertConfig keeps
-    // sound_enabled and visual_enabled independent.
-    SystemAlertSoundNotifier sound_notifier_;
+    // Category-aware native notifier for GUI alert sounds.
+    GuiAlertSoundNotifier sound_notifier_;
 };
 }

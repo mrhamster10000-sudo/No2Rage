@@ -2,7 +2,8 @@ param(
     [string]$BuildDir = '',
     [string]$Config = 'Release',
     [string]$SourceDir = '',
-    [string]$OutDir = ''
+    [string]$OutDir = '',
+    [string]$AppVersion = ''
 )
 
 # Builds the portable Windows x64 release folder and ZIP:
@@ -20,56 +21,68 @@ if (-not (Test-Path $BuildDir -PathType Container)) { throw "Build directory not
 if (-not $OutDir) { $OutDir = Join-Path $SourceDir 'dist' }
 
 $configDir = Join-Path $BuildDir $Config
-$guiExe = Join-Path $configDir 'mnm_gui_app.exe'
-$cliExe = Join-Path $configDir 'mnm_app.exe'
+$guiExe = Join-Path $configDir 'No2Rage.exe'
+$cliExe = Join-Path $configDir 'No2Rage-cli.exe'
 foreach ($exe in @($guiExe, $cliExe)) {
     if (-not (Test-Path $exe -PathType Leaf)) {
         throw "Missing $exe. Build the $Config configuration first: cmake --build `"$BuildDir`" --config $Config --parallel"
     }
 }
 
-# Keep the package name tied to the single source of version truth.
-$versionSource = [System.IO.File]::ReadAllText((Join-Path $SourceDir 'src\core\version.cpp'))
-if ($versionSource -notmatch 'return\s+"([^"]+)"') { throw 'Cannot read the application version from src\core\version.cpp' }
-$version = $Matches[1]
-$packageName = "mobin-network-monitor-$version-win64"
+if ([string]::IsNullOrWhiteSpace($AppVersion)) {
+    throw 'No2Rage package version is missing. Build through: cmake --build build --config Release --target package_windows, or pass -AppVersion explicitly.'
+}
+$version = $AppVersion.Trim()
+if ($version -notmatch '^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$') { throw "Invalid No2Rage version: $version" }
+$packageName = "No2Rage-$version-win64"
 
 $stageRoot = Join-Path $OutDir $packageName
 if (Test-Path $stageRoot) { Remove-Item -Recurse -Force $stageRoot }
 New-Item -ItemType Directory -Path $stageRoot -Force | Out-Null
-New-Item -ItemType Directory -Path (Join-Path $stageRoot 'data'), (Join-Path $stageRoot 'docs'), (Join-Path $stageRoot 'third_party\sqlite') -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $stageRoot 'data'), (Join-Path $stageRoot 'docs'), (Join-Path $stageRoot 'third_party\sqlite'), (Join-Path $stageRoot 'third_party\flag-icons') -Force | Out-Null
 
 function Write-AsciiFile([string]$path, [string]$text) {
     [System.IO.File]::WriteAllText($path, $text, [System.Text.Encoding]::ASCII)
 }
 
 # Executables
-Copy-Item -LiteralPath $guiExe -Destination (Join-Path $stageRoot 'mnm_gui_app.exe')
-Copy-Item -LiteralPath $cliExe -Destination (Join-Path $stageRoot 'mnm_app.exe')
+Copy-Item -LiteralPath $guiExe -Destination (Join-Path $stageRoot 'No2Rage.exe')
+Copy-Item -LiteralPath $cliExe -Destination (Join-Path $stageRoot 'No2Rage-cli.exe')
 
 # The GUI switches to the portable layout when this marker sits next to the
 # executable: database and settings stay in <package>\data regardless of the
 # working directory used to launch it.
 Write-AsciiFile (Join-Path $stageRoot 'portable.marker') (
-    "MOBIN Network Monitor portable layout marker.`r`n" +
-    "Keep this file next to mnm_gui_app.exe so the dashboard stores mnm.db and gui-settings.cfg in the data folder beside the executables.`r`n")
+    "No2Rage portable layout marker.`r`n" +
+    "Keep this file next to No2Rage.exe so the dashboard stores mnm.db and gui-settings.cfg in the data folder beside No2Rage.exe and No2Rage-cli.exe.`r`n")
 
 Write-AsciiFile (Join-Path $stageRoot 'data\README.txt') (
-    "MOBIN Network Monitor portable data folder`r`n" +
-    "=============================================`r`n`r`n" +
-    "The GUI dashboard (mnm_gui_app.exe) creates and uses these files here:`r`n" +
+    "No2Rage portable data folder`r`n" +
+    "============================`r`n`r`n" +
+    "The GUI dashboard (No2Rage.exe) creates and uses these files here:`r`n" +
     "  mnm.db              SQLite database (schema version 5)`r`n" +
     "  mnm.db.lock         active-instance lock while the GUI is running`r`n" +
-    "  gui-settings.cfg    dashboard settings (version 2; theme, interval, timeout, alert toggles)`r`n`r`n" +
-    "The console executable mnm_app.exe keeps its normal behavior and uses paths`r`n" +
+    "  gui-settings.cfg    dashboard settings (version 4; legacy v1-v3 load read-only)`r`n" +
+    "  dns-catalog.json    saved DNS catalog edits`r`n" +
+    "  dns-rollback.json   saved previous DNS configuration for Restore Previous DNS`r`n" +
+    "  dns-operations\     narrowly scoped elevated-helper request/response files`r`n`r`n" +
+    "The console tool No2Rage-cli.exe keeps its normal CLI behavior and uses paths`r`n" +
     "relative to its working directory (default data\mnm.db).`r`n`r`n" +
     "Keeping existing data:`r`n" +
-    "  Close any running MOBIN Network Monitor process first, then copy your old`r`n" +
-    "  data\mnm.db (plus mnm.db-wal and mnm.db-shm if present) and data\gui-settings.cfg`r`n" +
-    "  into this folder. Existing databases and settings are opened in place. A`r`n" +
-    "  version-1 gui-settings.cfg loads with the dark theme and is rewritten as`r`n" +
-    "  version 2 only when Save Settings is clicked. Malformed or unsupported files`r`n" +
-    "  are never overwritten.`r`n")
+    "  Close any running No2Rage process first. If No2Rage.exe was previously run`r`n" +
+    "  from a read-only folder, its data lives in" + "`r`n" +
+    "  %LOCALAPPDATA%\MOBIN Network Monitor\data. No2Rage copies that data safely" + "`r`n" +
+    "  into %LOCALAPPDATA%\No2Rage on first fallback launch, verifies the SQLite`r`n" +
+    "  backup including pending WAL/SHM changes, keeps the legacy folder intact,`r`n" +
+    "  and never overwrites an existing destination. For this portable package,`r`n" +
+    "  close any running instance and copy mnm.db (plus mnm.db-wal and mnm.db-shm`r`n" +
+    "  if present), gui-settings.cfg, dns-catalog.json, and dns-rollback.json into`r`n" +
+    "  this folder. Version 1-3 settings load read-only and are saved as version 4`r`n" +
+    "  only when Save Settings is clicked. Malformed or unsupported files are`r`n" +
+    "  never overwritten.`r`n`r`n" +
+    "Installer note:`r`n" +
+    "  The No2Rage installer does not include portable.marker or this data folder.`r`n" +
+    "  Installed builds always keep user data in %LOCALAPPDATA%\No2Rage.`r`n")
 
 # Documentation
 Copy-Item -LiteralPath (Join-Path $SourceDir 'README.md') -Destination (Join-Path $stageRoot 'README.md')
@@ -81,10 +94,14 @@ $sqliteLicense = Join-Path $SourceDir 'third_party\sqlite\LICENSE.md'
 if (Test-Path -LiteralPath $sqliteLicense -PathType Leaf) {
     Copy-Item -LiteralPath $sqliteLicense -Destination (Join-Path $stageRoot 'third_party\sqlite\LICENSE.md')
 }
+$flagLicense = Join-Path $SourceDir 'third_party\flag-icons\LICENSE.md'
+if (Test-Path -LiteralPath $flagLicense -PathType Leaf) {
+    Copy-Item -LiteralPath $flagLicense -Destination (Join-Path $stageRoot 'third_party\flag-icons\LICENSE.md')
+}
 
 # Checksums for the shipped binaries.
 $checksumLines = @()
-foreach ($name in @('mnm_gui_app.exe', 'mnm_app.exe')) {
+foreach ($name in @('No2Rage.exe', 'No2Rage-cli.exe')) {
     $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $stageRoot $name)).Hash.ToLowerInvariant()
     $checksumLines += "$hash  $name"
 }

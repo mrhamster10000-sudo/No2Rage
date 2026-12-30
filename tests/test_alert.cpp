@@ -4,10 +4,12 @@
 #include <chrono>
 #include <condition_variable>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -353,6 +355,161 @@ void test_concurrent_processing_is_thread_safe() {
           "concurrent engine counters mismatch");
 }
 
+void test_forget_target_is_scoped_and_preserves_emitted_history() {
+    AlertConfig config;
+    config.rules.consecutive_timeouts = 1;
+    config.rules.packet_loss_percent = 0.0;
+    config.rules.average_jitter = ProbeLatency{0};
+    config.rules.connection_recovery = true;
+    config.cooldown = 60s;
+    RecordingSound sound;
+    RecordingVisual visual;
+    AlertEngine engine(config, &sound, &visual);
+    MonitoringStatistics stats;
+    const auto a = target_a();
+    const Target b{"b", "Beta", "192.0.2.2", true, 300ms};
+
+    stats.record("a", timeout("a"));
+    stats.record("b", timeout("b"));
+    auto alerts = engine.process(cycle(1, base, a, timeout("a")), stats);
+    auto event = cycle(2, base + 1s, b, timeout("b"));
+    auto b_alerts = engine.process(event, stats);
+    check(alerts.size() == 1 && b_alerts.size() == 1 && sound.events.size() == 2 &&
+              visual.events.size() == 2 && engine.emitted_alert_count() == 2,
+          "initial per-target alert state mismatch");
+
+    engine.forget_target("a");
+    check(engine.emitted_alert_count() == 2 && engine.notification_failure_count() == 0 &&
+              sound.events.size() == 2 && visual.events.size() == 2,
+          "forget_target deleted emitted alert history or changed counters");
+
+    // The success must not recover the forgotten offline state. The other
+    // target's offline state must remain intact.
+    stats.forget("a");
+    stats.record("a", success("a", 10ms));
+    alerts = engine.process(cycle(3, base + 2s, a, success("a", 10ms)), stats);
+    check(alerts.empty(), "forgotten offline state produced a stale recovery");
+    stats.record("b", success("b", 10ms));
+    b_alerts = engine.process(cycle(4, base + 3s, b, success("b", 10ms)), stats);
+    check(b_alerts.size() == 1 && b_alerts[0].type == AlertType::ConnectionRecovery,
+          "forget_target changed another target's offline state");
+
+    // Cooldown is per target too: a fresh failure alerts immediately even
+    // though the original failure is still inside the configured cooldown.
+    stats.record("a", timeout("a"));
+    alerts = engine.process(cycle(5, base + 4s, a, timeout("a")), stats);
+    check(alerts.size() == 1 && alerts[0].type == AlertType::ConsecutiveTimeouts &&
+              alerts[0].target_id == "a" && sound.events.size() == 4 && visual.events.size() == 4,
+          "forget_target retained stale cooldown state");
+}
+
+void test_set_config_preserves_offline_cooldown_and_counters() {
+    AlertConfig config;
+    config.rules.consecutive_timeouts = 1;
+    config.rules.packet_loss_percent = 0.0;
+    config.rules.average_jitter = ProbeLatency{0};
+    config.rules.connection_recovery = true;
+    config.cooldown = 10s;
+    RecordingSound sound;
+    sound.result = false;
+    RecordingVisual visual;
+    AlertEngine engine(config, &sound, &visual);
+    MonitoringStatistics stats;
+    const auto target = target_a();
+    const auto same_config = [](const AlertConfig& left, const AlertConfig& right) {
+        return left.cooldown == right.cooldown && left.sound_enabled == right.sound_enabled &&
+               left.visual_enabled == right.visual_enabled &&
+               left.rules.consecutive_timeouts == right.rules.consecutive_timeouts &&
+               left.rules.packet_loss_percent == right.rules.packet_loss_percent &&
+               left.rules.average_jitter == right.rules.average_jitter &&
+               left.rules.connection_recovery == right.rules.connection_recovery;
+    };
+
+    stats.record("a", timeout("a"));
+    auto alerts = engine.process(cycle(1, base, target, timeout("a")), stats);
+    check(alerts.size() == 1 && alerts[0].type == AlertType::ConsecutiveTimeouts &&
+              engine.emitted_alert_count() == 1 && engine.notification_failure_count() == 1 &&
+              sound.calls == 1 && visual.delivered == 1,
+          "initial alert state fixture mismatch");
+
+    AlertConfig updated = config;
+    updated.rules.consecutive_timeouts = 2;
+    updated.sound_enabled = false;
+    updated.visual_enabled = false;
+    engine.set_config(updated);
+    check(same_config(engine.config(), updated) && engine.emitted_alert_count() == 1 &&
+              engine.notification_failure_count() == 1 && sound.calls == 1 && visual.delivered == 1,
+          "set_config changed counters or notification history");
+
+    // The new threshold would fire here if set_config discarded the existing
+    // consecutive-timeout cooldown entry.
+    stats.record("a", timeout("a"));
+    alerts = engine.process(cycle(2, base + 1s, target, timeout("a")), stats);
+    check(alerts.empty() && engine.emitted_alert_count() == 1 &&
+              engine.notification_failure_count() == 1 && sound.calls == 1 && visual.delivered == 1,
+          "set_config discarded the existing timeout cooldown");
+
+    AlertConfig recovery_only = updated;
+    recovery_only.rules.consecutive_timeouts = 0;
+    recovery_only.sound_enabled = true;
+    recovery_only.visual_enabled = true;
+    engine.set_config(recovery_only);
+    check(same_config(engine.config(), recovery_only) && engine.emitted_alert_count() == 1 &&
+              engine.notification_failure_count() == 1,
+          "recovery configuration update changed engine counters");
+    stats.record("a", success("a", 10ms));
+    alerts = engine.process(cycle(3, base + 2s, target, success("a", 10ms)), stats);
+    check(alerts.size() == 1 && alerts[0].type == AlertType::ConnectionRecovery &&
+              engine.emitted_alert_count() == 2 && engine.notification_failure_count() == 2 &&
+              sound.calls == 2 && visual.delivered == 2,
+          "set_config discarded the target's offline state");
+
+    // Recovery has its own cooldown key. Reconfigure again while offline, then
+    // recover inside that cooldown without changing either counter or history.
+    stats.record("a", timeout("a"));
+    check(engine.process(cycle(4, base + 3s, target, timeout("a")), stats).empty(),
+          "disabled timeout rule unexpectedly emitted an alert");
+    AlertConfig quiet = recovery_only;
+    quiet.sound_enabled = false;
+    quiet.visual_enabled = false;
+    engine.set_config(quiet);
+    stats.record("a", success("a", 10ms));
+    alerts = engine.process(cycle(5, base + 4s, target, success("a", 10ms)), stats);
+    check(alerts.empty() && engine.emitted_alert_count() == 2 &&
+              engine.notification_failure_count() == 2 && sound.calls == 2 && visual.delivered == 2,
+          "set_config discarded recovery cooldown or counters");
+
+    const auto reject_invalid = [&](AlertConfig invalid, const char* why) {
+        bool threw = false;
+        try {
+            engine.set_config(invalid);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        check(threw, why);
+        check(same_config(engine.config(), quiet) && engine.emitted_alert_count() == 2 &&
+                  engine.notification_failure_count() == 2 && sound.calls == 2 && visual.delivered == 2,
+              "invalid set_config changed configuration, counters, or notification history");
+    };
+    AlertConfig bad = quiet;
+    bad.cooldown = -1ms;
+    reject_invalid(bad, "negative cooldown must be rejected by set_config");
+    bad = quiet;
+    bad.rules.packet_loss_percent = std::numeric_limits<double>::quiet_NaN();
+    reject_invalid(bad, "NaN packet loss must be rejected by set_config");
+    bad = quiet;
+    bad.rules.average_jitter = -1ms;
+    reject_invalid(bad, "negative jitter threshold must be rejected by set_config");
+}
+
+void test_system_sound_notifier_direct_play_signature() {
+    static_assert(std::is_same_v<decltype(std::declval<SystemAlertSoundNotifier&>().play()), bool>,
+                  "play() must remain directly callable without an AlertEvent");
+    static_assert(noexcept(std::declval<SystemAlertSoundNotifier&>().play()),
+                  "direct sound playback must remain noexcept");
+    // Intentionally do not call play(): the Windows implementation invokes MessageBeep.
+}
+
 void test_config_validation() {
     auto expect_invalid = [](AlertConfig config) {
         bool threw = false;
@@ -383,6 +540,9 @@ int main() {
         test_connection_recovery_and_reset();
         test_independent_channels_and_isolated_failures();
         test_concurrent_processing_is_thread_safe();
+        test_forget_target_is_scoped_and_preserves_emitted_history();
+        test_set_config_preserves_offline_cooldown_and_counters();
+        test_system_sound_notifier_direct_play_signature();
         test_config_validation();
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

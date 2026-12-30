@@ -49,6 +49,10 @@ std::string_view alert_type_name(AlertType type) noexcept {
 }
 
 bool SystemAlertSoundNotifier::notify(const AlertEvent&) {
+    return play();
+}
+
+bool SystemAlertSoundNotifier::play() noexcept {
 #ifdef _WIN32
     return MessageBeep(MB_ICONWARNING) != FALSE;
 #else
@@ -78,6 +82,9 @@ AlertEngine::AlertEngine(AlertConfig config, AlertSoundNotifier* sound, AlertVis
 
 std::vector<AlertEvent> AlertEngine::process(const CycleEvent& event, const MonitoringStatistics& statistics) {
     std::vector<AlertEvent> due;
+    // Serialize evaluation and dispatch together. In particular, forget_target
+    // cannot return while an older evaluation is still notifying its channels.
+    std::lock_guard dispatch_lock(dispatch_mutex_);
     {
         std::lock_guard lock(mutex_);
         for (const auto& outcome : event.outcomes) {
@@ -131,13 +138,40 @@ std::vector<AlertEvent> AlertEngine::process(const CycleEvent& event, const Moni
         }
     }
 
-    std::lock_guard dispatch_lock(dispatch_mutex_);
     for (const auto& alert : due) {
         emitted_alerts_.fetch_add(1, std::memory_order_relaxed);
         if (config_.sound_enabled) dispatch_notification(sound_, alert, notification_failures_);
         if (config_.visual_enabled) dispatch_notification(visual_, alert, notification_failures_);
     }
     return due;
+}
+
+void AlertEngine::forget_target(std::string_view target_id) {
+    std::scoped_lock lock(mutex_, dispatch_mutex_);
+    for (auto it = last_notified_.begin(); it != last_notified_.end();) {
+        if (it->first.target_id == target_id) {
+            it = last_notified_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    offline_.erase(std::string{target_id});
+}
+
+void AlertEngine::set_config(AlertConfig config) {
+    if (config.cooldown < std::chrono::milliseconds::zero() ||
+        !std::isfinite(config.rules.packet_loss_percent) ||
+        config.rules.packet_loss_percent < 0.0 || config.rules.packet_loss_percent > 100.0 ||
+        config.rules.average_jitter < ProbeLatency{0}) {
+        throw std::invalid_argument("invalid alert configuration");
+    }
+    std::scoped_lock lock(mutex_, dispatch_mutex_);
+    config_ = config;
+}
+
+AlertConfig AlertEngine::config() const {
+    std::lock_guard lock(mutex_);
+    return config_;
 }
 
 void AlertEngine::reset() {

@@ -1,4 +1,5 @@
 #include "mnm/app/application.hpp"
+#include "mnm/core/version_config.h"
 #include "mnm/core/version.hpp"
 #include "mnm/infrastructure/logging/logger.hpp"
 
@@ -26,7 +27,7 @@ void check(bool condition, const char* message) {
 
 void test_version() {
     check(!mnm::version().empty(), "missing version");
-    check(mnm::version() == "0.1.0-dev", "unexpected Stage 1 version");
+    check(mnm::version() == MNM_APP_VERSION, "version does not match the generated project version");
 }
 
 void test_arguments() {

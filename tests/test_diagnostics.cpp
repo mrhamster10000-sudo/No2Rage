@@ -440,6 +440,61 @@ void test_concurrent_processing_deduplication_and_reset() {
           "diagnostic state after reset mismatch");
 }
 
+void test_forget_target_clears_only_target_runtime_findings() {
+    DiagnosticConfig config = connectivity_only_config();
+    config.connectivity_failure_threshold = 1;
+    config.simultaneous_failure_threshold = 2;
+    DiagnosticEngine engine(config);
+    MonitoringStatistics stats;
+    const auto a = target_a();
+    const auto b = target_b();
+
+    stats.record("a", timeout("a"));
+    stats.record("b", timeout("b"));
+    auto active = engine.process(
+        multi_event(1, base,
+                    {TargetProbeOutcome{a, timeout("a")}, TargetProbeOutcome{b, timeout("b")}}),
+        stats);
+    check(find_finding(active, DiagnosticCategory::TargetConnectivity, DiagnosticState::Active, "a") &&
+              find_finding(active, DiagnosticCategory::TargetConnectivity, DiagnosticState::Active, "b") &&
+              find_finding(active, DiagnosticCategory::SimultaneousFailures, DiagnosticState::Active, ""),
+          "initial target/global diagnostics missing");
+
+    stats.record("a", success("a", 10ms));
+    stats.record("b", timeout("b"));
+    engine.process(
+        multi_event(2, base + 1s,
+                    {TargetProbeOutcome{a, success("a", 10ms)}, TargetProbeOutcome{b, timeout("b")}}),
+        stats);
+    auto findings = engine.findings();
+    check(find_finding(findings, DiagnosticCategory::TargetConnectivity, DiagnosticState::Cleared, "a") &&
+              find_finding(findings, DiagnosticCategory::ConnectivityRecovery, DiagnosticState::Active, "a"),
+          "target a active/cleared cleanup fixtures missing");
+
+    engine.forget_target("a");
+    findings = engine.findings();
+    for (const auto& finding : findings) {
+        check(finding.scope_id != "a", "forget_target retained a target-scoped finding");
+    }
+    active = engine.active_findings();
+    check(find_finding(active, DiagnosticCategory::TargetConnectivity, DiagnosticState::Active, "b") &&
+              find_finding(active, DiagnosticCategory::ConnectivityRecovery, DiagnosticState::Active, "") &&
+              find_finding(findings, DiagnosticCategory::SimultaneousFailures, DiagnosticState::Cleared, ""),
+          "forget_target changed unrelated target or network-wide diagnostics");
+    const auto before_missing = findings.size();
+    engine.forget_target("missing");
+    check(engine.findings().size() == before_missing, "forgetting an unknown target changed diagnostics");
+
+    // The forgotten failure count must not manufacture a recovery if the same
+    // ID later succeeds after its statistics have been restarted.
+    stats.forget("a");
+    stats.record("a", success("a", 10ms));
+    engine.process(single_event(3, base + 2s, a, success("a", 10ms)), stats);
+    for (const auto& finding : engine.findings()) {
+        check(finding.scope_id != "a", "old target diagnostic state reappeared after a new success");
+    }
+}
+
 void test_config_validation() {
     auto expect_invalid = [](DiagnosticConfig config) {
         bool threw = false;
@@ -474,6 +529,7 @@ int main() {
         test_high_jitter_rule_and_clearing();
         test_high_latency_rule_and_clearing();
         test_concurrent_processing_deduplication_and_reset();
+        test_forget_target_clears_only_target_runtime_findings();
         test_config_validation();
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

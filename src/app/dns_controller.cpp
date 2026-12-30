@@ -273,7 +273,11 @@ void DnsController::execute_apply(const DnsApplyPlan& plan, bool allow_elevation
     if (report.ok) {
         message = "DNS settings applied and confirmed by Windows.";
     } else if (report.elevation_cancelled) {
-        message = "Elevation was cancelled. DNS settings were not changed.";
+        // A cancel can follow an earlier confirmed protocol or trigger a
+        // rollback that itself needs another elevated prompt. Never promise
+        // that nothing changed; include the per-protocol outcome instead.
+        message = "Elevation was cancelled before the DNS operation completed.";
+        if (!report.error.empty()) message += " " + report.error;
     } else if (!report.error.empty()) {
         message = report.error;
     } else {
@@ -304,7 +308,8 @@ void DnsController::execute_restore(const std::string& guid, bool allow_elevatio
     if (report.ok) {
         message = "Previous DNS configuration restored and confirmed by Windows.";
     } else if (report.elevation_cancelled) {
-        message = "Elevation was cancelled. DNS settings were not changed.";
+        message = "Elevation was cancelled before the DNS restore completed.";
+        if (!report.error.empty()) message += " " + report.error;
     } else if (!report.error.empty()) {
         message = report.error;
     } else {

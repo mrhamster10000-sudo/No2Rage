@@ -47,6 +47,10 @@ struct MonitorOptions {
     // for the CLI; facades that reuse one SQLite session across controller
     // instances can continue the session's sequence so persistence stays unique.
     CycleId initial_cycle_id = 1;
+    // Optional worker identity output. The controller stores the worker ID on
+    // entry to run() and clears it on exit, covering probes, waits and callbacks.
+    // The pointed-to atomic must outlive the controller.
+    std::atomic<std::thread::id>* worker_thread_id_out = nullptr;
 };
 
 // Runs sequential probe cycles for enabled targets on a single worker thread.
@@ -74,6 +78,11 @@ public:
     // callback it only requests cancellation and returns.
     void stop() noexcept;
     [[nodiscard]] bool running() const noexcept;
+    // Worker ID for the current run, or an empty ID outside run(). The ID stays
+    // set for the entire worker run, not only during cycle callbacks.
+    [[nodiscard]] std::thread::id worker_thread_id() const noexcept {
+        return worker_thread_id_.load(std::memory_order_acquire);
+    }
     // Number of sink deliveries that returned false or threw.
     [[nodiscard]] std::uint64_t sink_failure_count() const noexcept;
     // Thread-safe per-target statistics for the current/latest monitoring
@@ -90,6 +99,7 @@ private:
     mutable std::mutex mutex_;
     std::jthread worker_;
     bool running_ = false;
+    std::atomic<std::thread::id> worker_thread_id_{};
     CycleId next_cycle_id_ = 0;
     std::atomic<std::uint64_t> sink_failures_{0};
     MonitoringStatistics statistics_;
