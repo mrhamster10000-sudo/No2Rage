@@ -44,7 +44,7 @@ cmake --build build --config Release --target package_installer
 
 `scripts/build_installer.ps1` detects `ISCC.exe` from `-InnoCompiler`, `INNO_SETUP_COMPILER`, `PATH`, and standard Inno Setup 6 locations. It compiles `installer/No2Rage.iss` and produces the primary end-user artifact:
 
-- `dist\No2Rage-Setup-1.0.0-x64.exe`
+- `dist\No2Rage-Setup-1.0.1-x64.exe`
 - `dist\SHA256SUMS.txt`
 
 The installer is a single self-contained EXE; it does not require source code, CMake, Visual Studio, Python, MSVC Build Tools, a separate runtime download, or manual ZIP extraction. It installs x64 binaries to `{autopf64}\No2Rage` (typically `C:\Program Files\No2Rage`), requests per-machine administrator elevation, installs Start Menu and optional Desktop shortcuts, and offers to launch No2Rage on completion.
@@ -62,7 +62,7 @@ Upgrade/reinstall replaces installer-owned application files while leaving `%LOC
 The direct script invocation is:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_installer.ps1 -BuildDir build\Release -AppVersion 1.0.0
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_installer.ps1 -BuildDir build\Release -AppVersion 1.0.1
 ```
 
 ## Portable Windows x64 Release package
@@ -79,7 +79,7 @@ The target runs `scripts/package_windows.ps1` and produces:
 - `dist\No2Rage-<version>-win64\` - the staged portable folder
 - `dist\No2Rage-<version>-win64.zip` - the distributable archive, with the package folder as its single root
 
-CMake passes `${PROJECT_VERSION}` from `project(No2Rage VERSION 1.0.0)`, so there is one authoritative release version. To invoke the script directly, add `-AppVersion 1.0.0`: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package_windows.ps1 -BuildDir build -Config Release -AppVersion 1.0.0`. The output name and package version follow that same CMake value (`dist/` is ignored by Git).
+CMake passes `${PROJECT_VERSION}` from `project(No2Rage VERSION 1.0.1)`, so there is one authoritative release version. To invoke the script directly, add `-AppVersion 1.0.1`: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package_windows.ps1 -BuildDir build -Config Release -AppVersion 1.0.1`. The output name and package version follow that same CMake value (`dist/` is ignored by Git).
 
 Package contents: `No2Rage.exe`, `No2Rage-cli.exe`, `portable.marker`, `data\README.txt` (the package's `data\` folder starts otherwise empty so first run has safe defaults and a fresh database), `README.md`, `LICENSE`, `docs\*.md`, `third_party\sqlite\LICENSE.md`, `third_party\flag-icons\LICENSE.md`, and `SHA256SUMS.txt` with SHA-256 hashes of both executables.
 

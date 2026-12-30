@@ -383,18 +383,6 @@ std::string normalize_country_code(std::string_view text) {
     return std::string{first, second};
 }
 
-std::optional<std::string> parse_public_ip_response(IpFamily family,
-                                                    std::string_view body) {
-    const std::string text = trim_ascii(body);
-    if (text.empty() || text.size() > 64) return std::nullopt;
-    if (family == IpFamily::Ipv4) {
-        if (!is_valid_ipv4(text)) return std::nullopt;
-    } else if (!is_valid_ipv6(text)) {
-        return std::nullopt;
-    }
-    return text;
-}
-
 GeoLookupResult parse_ipwhois_response(std::string_view body) {
     GeoLookupResult result;
     if (body.size() > kMaxJsonBytes) {
@@ -525,7 +513,7 @@ IpWhoIsConnectionProvider::IpWhoIsConnectionProvider(std::shared_ptr<HttpClient>
 }
 
 IpWhoIsConnectionProvider::FetchOutcome IpWhoIsConnectionProvider::fetch(
-    const std::string& url, bool retry_network_errors) {
+    const std::string& url) {
     FetchOutcome outcome;
     for (int attempt = 0; attempt < config_.max_attempts; ++attempt) {
         HttpGetResponse response = client_->get(url, config_.request_timeout);
@@ -537,7 +525,7 @@ IpWhoIsConnectionProvider::FetchOutcome IpWhoIsConnectionProvider::fetch(
             outcome.error = response.timed_out
                                 ? "Lookup timed out."
                                 : "Could not reach the public IP lookup service.";
-            retryable = retry_network_errors && !response.timed_out;
+            retryable = !response.timed_out;
         } else if (response.status_code == 429) {
             outcome.rate_limited = true;
             outcome.retry_after = response.retry_after;
@@ -572,101 +560,44 @@ ConnectionLookupResult IpWhoIsConnectionProvider::lookup() {
     result.ipv4.family = IpFamily::Ipv4;
     result.ipv6.family = IpFamily::Ipv6;
 
-    struct Discovery {
-        bool network_failure = false;
-        bool timed_out = false;
-        bool rate_limited = false;
-        std::string error;
-        std::chrono::seconds retry_after{0};
-    };
-    Discovery v4_info;
-    Discovery v6_info;
-
-    const auto discover = [&](IpFamily family, const std::string& url,
-                              IpConnectionDetails& details, Discovery& info) {
-        details = IpConnectionDetails{};
-        details.family = family;
-        const FetchOutcome response = fetch(url, false);
-        if (!response.ok) {
-            info.network_failure = response.network_error;
-            info.timed_out = response.timed_out;
-            info.rate_limited = response.rate_limited;
-            info.retry_after = response.retry_after;
-            info.error = response.error;
-            details.error = response.error;
-            details.state = response.network_error ? IpInfoState::Unavailable
-                                                   : IpInfoState::Failed;
-            return;
-        }
-        const auto ip = parse_public_ip_response(family, response.body);
-        if (!ip) {
-            details.error = "Invalid response from the public IP service.";
-            info.error = details.error;
-            details.state = IpInfoState::Failed;
-            return;
-        }
-        details.state = IpInfoState::Ready;
-        details.ip = *ip;
-    };
-
-    discover(IpFamily::Ipv4, config_.ipv4_discovery_url, result.ipv4, v4_info);
-    discover(IpFamily::Ipv6, config_.ipv6_discovery_url, result.ipv6, v6_info);
-
-    if (result.ipv4.state != IpInfoState::Ready && result.ipv6.state != IpInfoState::Ready) {
+    const FetchOutcome response = fetch(config_.lookup_url);
+    if (!response.ok) {
         result.ok = false;
+        result.retry_after = response.retry_after;
+        result.error = response.error.empty()
+                           ? "Could not retrieve public IP information. Check your connection and try again."
+                           : response.error;
         result.ipv4.state = IpInfoState::Failed;
         result.ipv6.state = IpInfoState::Failed;
-        if (v4_info.rate_limited || v6_info.rate_limited) {
-            result.retry_after = std::max(v4_info.retry_after, v6_info.retry_after);
-            const std::string& error = v4_info.rate_limited ? v4_info.error : v6_info.error;
-            result.error = error.empty() ? "The public IP lookup service is rate limited."
-                                         : error;
-        } else if (v4_info.timed_out && v6_info.timed_out) {
-            result.error = "Lookup timed out. Check your connection and try again.";
-        } else {
-            const std::string& error = !v4_info.error.empty() ? v4_info.error : v6_info.error;
-            result.error = error.empty()
-                               ? "Could not retrieve public IP information. Check your connection and try again."
-                               : error;
-        }
+        result.ipv4.error = result.error;
+        result.ipv6.error = result.error;
+        return result;
+    }
+
+    GeoLookupResult parsed = parse_ipwhois_response(response.body);
+    if (!parsed.ok) {
+        result.ok = false;
+        result.error = parsed.error.empty()
+                           ? "The public IP lookup service returned an unusable response."
+                           : parsed.error;
+        result.ipv4.state = IpInfoState::Failed;
+        result.ipv6.state = IpInfoState::Failed;
         result.ipv4.error = result.error;
         result.ipv6.error = result.error;
         return result;
     }
 
     result.ok = true;
-    const auto resolve_geo = [&](IpConnectionDetails& details) {
-        if (details.state != IpInfoState::Ready) return;
-        const FetchOutcome response = fetch(config_.geo_base_url + details.ip);
-        if (!response.ok) {
-            details.geo_error = response.error;
-            return;
-        }
-        GeoLookupResult parsed = parse_ipwhois_response(response.body);
-        if (!parsed.ok) {
-            details.geo_error = parsed.error.empty()
-                                    ? "The geolocation provider could not resolve this address."
-                                    : parsed.error;
-            return;
-        }
-        if (parsed.family != details.family) {
-            details.geo_error = "The geolocation provider returned a different IP version.";
-            return;
-        }
-        if (lower_ascii(parsed.ip) != lower_ascii(details.ip)) {
-            details.geo_error = "The geolocation provider returned a different IP address.";
-            return;
-        }
-        details.country_code = std::move(parsed.country_code);
-        details.country = std::move(parsed.country);
-        details.region = std::move(parsed.region);
-        details.city = std::move(parsed.city);
-        details.isp = std::move(parsed.isp);
-        details.org = std::move(parsed.org);
-        details.geo_error.clear();
-    };
-    resolve_geo(result.ipv4);
-    resolve_geo(result.ipv6);
+    IpConnectionDetails& details =
+        parsed.family == IpFamily::Ipv4 ? result.ipv4 : result.ipv6;
+    details.state = IpInfoState::Ready;
+    details.ip = std::move(parsed.ip);
+    details.country_code = std::move(parsed.country_code);
+    details.country = std::move(parsed.country);
+    details.region = std::move(parsed.region);
+    details.city = std::move(parsed.city);
+    details.isp = std::move(parsed.isp);
+    details.org = std::move(parsed.org);
     return result;
 }
 }  // namespace mnm

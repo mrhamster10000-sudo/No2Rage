@@ -78,17 +78,9 @@ std::string ipwhois_json(const std::string& ip, const std::string& type,
            R"("},"flag":{"emoji":"ignored"},"unknown":[1,true,null,{"nested":"ok"}]})";
 }
 
-std::shared_ptr<FakeHttpClient> make_dual_stack_client() {
+std::shared_ptr<FakeHttpClient> make_ipwho_client(FakeReply reply) {
     auto client = std::make_shared<FakeHttpClient>();
-    client->enqueue("https://api.ipify.org", {200, "203.0.113.10\n"});
-    client->enqueue("https://api6.ipify.org", {200, "2001:db8::1\n"});
-    client->enqueue("https://ipwho.is/203.0.113.10",
-                    {200, ipwhois_json("203.0.113.10", "IPv4", "us", "United States",
-                                       "California", "San Jose", "Example ISP",
-                                       "Example Org")});
-    client->enqueue("https://ipwho.is/2001:db8::1",
-                    {200, ipwhois_json("2001:db8::1", "IPv6", "DE", "Germany", "Bavaria",
-                                       "Munich", "Example ISP", "Example Org")});
+    client->enqueue("https://ipwho.is/", std::move(reply));
     return client;
 }
 
@@ -135,22 +127,6 @@ void test_ip_validation_and_country_codes() {
     check(normalize_country_code("U1").empty(), "non-letter country code must be rejected");
     check(normalize_country_code("").empty(), "empty country code must be rejected");
     check(normalize_country_code("??").empty(), "placeholder country code must be rejected");
-}
-
-void test_public_ip_parser() {
-    check(parse_public_ip_response(IpFamily::Ipv4, " 203.0.113.9\r\n") ==
-              std::optional<std::string>{"203.0.113.9"},
-          "plain IPv4 response must be trimmed");
-    check(parse_public_ip_response(IpFamily::Ipv6, "2001:db8::5") ==
-              std::optional<std::string>{"2001:db8::5"},
-          "plain IPv6 response must parse");
-    check(!parse_public_ip_response(IpFamily::Ipv4, "2001:db8::5"),
-          "IPv6 address must not satisfy IPv4 discovery");
-    check(!parse_public_ip_response(IpFamily::Ipv6, "203.0.113.9"),
-          "IPv4 address must not satisfy IPv6 discovery");
-    check(!parse_public_ip_response(IpFamily::Ipv4, "<html>error</html>"),
-          "HTML response must be rejected");
-    check(!parse_public_ip_response(IpFamily::Ipv4, ""), "empty response must be rejected");
 }
 
 void test_ipwhois_parser() {
@@ -217,130 +193,116 @@ void test_ipwhois_parser() {
           "bad string escape must be rejected");
 }
 
-void test_provider_dual_stack() {
-    auto client = make_dual_stack_client();
+void test_provider_single_request_ipv4() {
+    auto client = make_ipwho_client(
+        {200, ipwhois_json("203.0.113.10", "IPv4", "us", "United States",
+                           "California", "San Jose", "Example ISP", "Example Org")});
     IpWhoIsConnectionProvider provider(client, test_config());
     const ConnectionLookupResult result = provider.lookup();
-    check(result.ok, "dual-stack lookup must succeed");
-    check(result.ipv4.state == IpInfoState::Ready && result.ipv6.state == IpInfoState::Ready,
-          "dual-stack must detect both families");
-    check(result.ipv4.ip == "203.0.113.10", "IPv4 address must be stored");
-    check(result.ipv6.ip == "2001:db8::1", "IPv6 address must be stored");
-    check(result.ipv4.country_code == "US" && result.ipv4.city == "San Jose",
-          "IPv4 geo fields must be filled");
-    check(result.ipv6.country_code == "DE" && result.ipv6.region == "Bavaria",
-          "IPv6 geo fields must be filled");
-    check(result.ipv4.isp == "Example ISP" && result.ipv4.org == "Example Org",
-          "IPv4 ISP and org must be filled");
-    check(result.ipv4.geo_error.empty() && result.ipv6.geo_error.empty(),
-          "successful geo lookups must have no geo error");
-    check(client->requests_.size() == 4, "dual-stack must make four bounded requests");
-    for (const auto timeout : client->timeouts_) {
-        check(timeout == std::chrono::milliseconds{250}, "request timeout must be forwarded");
-    }
-}
-
-void test_provider_ipv4_only() {
-    auto client = std::make_shared<FakeHttpClient>();
-    client->enqueue("https://api.ipify.org", {200, "203.0.113.20"});
-    FakeReply no_v6;
-    no_v6.network_error = true;
-    no_v6.status_code = 0;
-    client->enqueue("https://api6.ipify.org", no_v6);
-    client->enqueue("https://ipwho.is/203.0.113.20",
-                    {200, ipwhois_json("203.0.113.20", "IPv4", "GB", "United Kingdom",
-                                       "England", "London", "ISP", "Org")});
-    IpWhoIsConnectionProvider provider(client, test_config());
-    const ConnectionLookupResult result = provider.lookup();
-    check(result.ok, "IPv4-only lookup must succeed");
+    check(result.ok, "single-request IPv4 lookup must succeed");
     check(result.ipv4.state == IpInfoState::Ready, "IPv4 must be ready");
-    check(result.ipv6.state == IpInfoState::Unavailable, "missing IPv6 must be unavailable");
+    check(result.ipv6.state == IpInfoState::Unavailable, "other family must be unavailable");
     check(result.ipv6.ip.empty(), "unavailable IPv6 must not carry an address");
-    check(client->requests_.size() == 3, "IPv4-only must not attempt IPv6 geolocation");
+    check(result.ipv4.ip == "203.0.113.10", "IPv4 address must be stored");
+    check(result.ipv4.country_code == "US" && result.ipv4.country == "United States",
+          "country fields must be filled from the same response");
+    check(result.ipv4.region == "California" && result.ipv4.city == "San Jose",
+          "region and city must be filled from the same response");
+    check(result.ipv4.isp == "Example ISP" && result.ipv4.org == "Example Org",
+          "ISP and org must be filled from the same response");
+    check(result.ipv4.geo_error.empty(), "successful lookup must have no geo error");
+    check(client->requests_.size() == 1, "lookup must make exactly one request");
+    check(client->requests_[0] == "https://ipwho.is/", "lookup must use the IPWho endpoint");
+    check(client->timeouts_[0] == std::chrono::milliseconds{250},
+          "request timeout must be forwarded");
 }
 
-void test_provider_ipv6_only() {
-    auto client = std::make_shared<FakeHttpClient>();
-    FakeReply no_v4;
-    no_v4.network_error = true;
-    no_v4.status_code = 0;
-    client->enqueue("https://api.ipify.org", no_v4);
-    client->enqueue("https://api6.ipify.org", {200, "2001:db8::20"});
-    client->enqueue("https://ipwho.is/2001:db8::20",
-                    {200, ipwhois_json("2001:db8::20", "IPv6", "FR", "France",
-                                       "Ile-de-France", "Paris", "ISP6", "Org6")});
+void test_provider_single_request_ipv6() {
+    auto client = make_ipwho_client(
+        {200, ipwhois_json("2001:db8::20", "IPv6", "FR", "France",
+                           "Ile-de-France", "Paris", "ISP6", "Org6")});
     IpWhoIsConnectionProvider provider(client, test_config());
     const ConnectionLookupResult result = provider.lookup();
-    check(result.ok, "IPv6-only lookup must succeed");
-    check(result.ipv4.state == IpInfoState::Unavailable, "missing IPv4 must be unavailable");
+    check(result.ok, "single-request IPv6 lookup must succeed");
+    check(result.ipv4.state == IpInfoState::Unavailable, "IPv4 must be unavailable");
     check(result.ipv6.state == IpInfoState::Ready, "IPv6 must be ready");
-    check(result.ipv6.city == "Paris", "IPv6 location must be filled");
-    check(client->requests_.size() == 3, "IPv6-only must make three requests");
+    check(result.ipv6.ip == "2001:db8::20" && result.ipv6.city == "Paris",
+          "IPv6 address and location must be filled");
+    check(result.ipv6.isp == "ISP6" && result.ipv6.org == "Org6",
+          "IPv6 ISP and org must be filled");
+    check(client->requests_.size() == 1 && client->requests_[0] == "https://ipwho.is/",
+          "IPv6 lookup must make one request to IPWho");
 }
 
-void test_provider_malformed_and_partial() {
+void test_provider_malformed_and_failed_responses() {
     {
-        auto client = make_dual_stack_client();
-        client->set("https://ipwho.is/203.0.113.10", {200, "{broken"});
-        IpWhoIsConnectionProvider provider(client, test_config());
-        const ConnectionLookupResult result = provider.lookup();
-        check(result.ok, "malformed geo body must keep discovered IPs");
-        check(result.ipv4.state == IpInfoState::Ready && result.ipv4.ip == "203.0.113.10",
-              "discovered IPv4 must still be shown");
-        check(!result.ipv4.geo_error.empty(), "malformed geo body must report geo error");
-        check(result.ipv4.country_code.empty() && result.ipv4.isp.empty(),
-              "malformed geo body must not populate fields");
-        check(result.ipv6.state == IpInfoState::Ready && result.ipv6.geo_error.empty(),
-              "other family must still resolve independently");
-    }
-    {
-        auto client = std::make_shared<FakeHttpClient>();
-        client->enqueue("https://api.ipify.org", {200, "<html>bad</html>"});
-        FakeReply no_v6;
-        no_v6.network_error = true;
-        client->enqueue("https://api6.ipify.org", no_v6);
+        auto client = make_ipwho_client({200, "{broken"});
         IpWhoIsConnectionProvider provider(client, test_config());
         const ConnectionLookupResult result = provider.lookup();
         check(!result.ok && !result.error.empty(),
-              "malformed discovery with no usable address must fail loudly");
-        check(result.ipv4.state == IpInfoState::Failed, "bad discovery must mark IPv4 failed");
+              "malformed JSON must fail the lookup with an error");
+        check(result.ipv4.state == IpInfoState::Failed &&
+                  result.ipv6.state == IpInfoState::Failed,
+              "malformed JSON must mark both families failed");
+        check(result.ipv4.country_code.empty() && result.ipv4.isp.empty(),
+              "malformed JSON must not populate fields");
+        check(client->requests_.size() == 1, "malformed JSON must not trigger a retry");
     }
     {
-        auto client = make_dual_stack_client();
-        client->set("https://ipwho.is/203.0.113.10",
-                    {200, R"({"success":false,"message":"Reserved range"})"});
+        auto client = make_ipwho_client(
+            {200, R"({"success":false,"message":"Reserved range"})"});
         IpWhoIsConnectionProvider provider(client, test_config());
         const ConnectionLookupResult result = provider.lookup();
-        check(result.ok && result.ipv4.geo_error == "Reserved range",
-              "provider success:false message must become the family geo error");
+        check(!result.ok && result.error == "Reserved range",
+              "success:false must surface the provider message");
+        check(result.ipv4.state == IpInfoState::Failed &&
+                  result.ipv6.state == IpInfoState::Failed,
+              "success:false must mark the lookup failed");
+        check(client->requests_.size() == 1,
+              "success:false must not be treated as a transport retry");
+    }
+    {
+        auto client = make_ipwho_client({200, R"({"ip":"203.0.113.10"})"});
+        IpWhoIsConnectionProvider provider(client, test_config());
+        const ConnectionLookupResult result = provider.lookup();
+        check(!result.ok && !result.error.empty(),
+              "response missing success status must fail safely");
     }
 }
 
 void test_provider_timeout_retry_and_rate_limit() {
     {
-        auto client = std::make_shared<FakeHttpClient>();
         FakeReply timeout;
         timeout.network_error = true;
         timeout.timed_out = true;
-        client->enqueue("https://api.ipify.org", timeout);
-        client->enqueue("https://api6.ipify.org", timeout);
+        auto client = make_ipwho_client(timeout);
         std::chrono::milliseconds slept{0};
         IpWhoIsConnectionProvider provider(client, test_config(&slept));
         const ConnectionLookupResult result = provider.lookup();
         check(!result.ok && result.error.find("timed out") != std::string::npos,
               "timeout must produce a clear timeout error");
-        check(client->requests_.size() == 2,
-              "timeouts must not be retried and must stay within the attempt budget");
+        check(client->requests_.size() == 1, "timeouts must not be retried");
         check(slept.count() == 0, "timed-out requests must not sleep for retry");
     }
     {
-        auto client = std::make_shared<FakeHttpClient>();
-        client->enqueue("https://api.ipify.org", {503, "unavailable"});
-        client->enqueue("https://api.ipify.org", {200, "203.0.113.40"});
-        FakeReply no_v6;
-        no_v6.network_error = true;
-        client->enqueue("https://api6.ipify.org", no_v6);
-        client->enqueue("https://ipwho.is/203.0.113.40",
+        FakeReply network_error;
+        network_error.network_error = true;
+        network_error.status_code = 0;
+        auto client = make_ipwho_client(network_error);
+        client->enqueue("https://ipwho.is/",
+                        {200, ipwhois_json("203.0.113.30", "IPv4", "GB", "United Kingdom",
+                                           "England", "London", "ISP", "Org")});
+        std::chrono::milliseconds slept{0};
+        IpWhoIsConnectionProvider provider(client, test_config(&slept));
+        const ConnectionLookupResult result = provider.lookup();
+        check(result.ok && result.ipv4.state == IpInfoState::Ready,
+              "one transient network error retry must recover");
+        check(client->requests_.size() == 2 && slept == std::chrono::milliseconds{25},
+              "network retry must use one bounded backoff");
+    }
+    {
+        auto client = make_ipwho_client({503, "unavailable"});
+        client->enqueue("https://ipwho.is/",
                         {200, ipwhois_json("203.0.113.40", "IPv4", "CA", "Canada",
                                            "Ontario", "Toronto", "ISP", "Org")});
         std::chrono::milliseconds slept{0};
@@ -349,18 +311,14 @@ void test_provider_timeout_retry_and_rate_limit() {
         check(result.ok && result.ipv4.state == IpInfoState::Ready,
               "one transient 5xx retry must recover");
         check(slept == std::chrono::milliseconds{25}, "transient retry must use backoff");
-        check(client->requests_.size() == 4, "retry must add exactly one request");
+        check(client->requests_.size() == 2, "retry must add exactly one request");
     }
     {
-        auto client = std::make_shared<FakeHttpClient>();
         FakeReply limited;
         limited.status_code = 429;
         limited.body = R"({"success":false,"message":"Rate limit exceeded"})";
         limited.retry_after = std::chrono::seconds{90};
-        client->enqueue("https://api.ipify.org", limited);
-        FakeReply no_v6;
-        no_v6.network_error = true;
-        client->enqueue("https://api6.ipify.org", no_v6);
+        auto client = make_ipwho_client(limited);
         std::chrono::milliseconds slept{0};
         IpWhoIsConnectionProvider provider(client, test_config(&slept));
         const ConnectionLookupResult result = provider.lookup();
@@ -368,20 +326,20 @@ void test_provider_timeout_retry_and_rate_limit() {
               "HTTP 429 must surface a rate-limit error");
         check(result.retry_after == std::chrono::seconds{90},
               "Retry-After seconds must be preserved");
-        check(client->requests_.size() == 2 && slept.count() == 0,
+        check(client->requests_.size() == 1 && slept.count() == 0,
               "HTTP 429 must not be retried after backoff");
     }
     {
-        auto client = make_dual_stack_client();
-        client->set("https://ipwho.is/203.0.113.10", {503, "busy"});
-        client->enqueue("https://ipwho.is/203.0.113.10", {503, "busy"});
+        auto client = make_ipwho_client({503, "busy"});
+        client->enqueue("https://ipwho.is/", {503, "busy"});
         std::chrono::milliseconds slept{0};
         IpWhoIsConnectionProvider provider(client, test_config(&slept));
         const ConnectionLookupResult result = provider.lookup();
-        check(result.ok && !result.ipv4.geo_error.empty(),
-              "exhausted geo retries must leave a geo error, not drop the IP");
-        check(slept == std::chrono::milliseconds{25},
-              "geo retries must stay bounded to one backoff");
+        check(!result.ok && result.error.find("503") != std::string::npos,
+              "exhausted retries must surface the HTTP error");
+        check(client->requests_.size() == 2 &&
+                  slept == std::chrono::milliseconds{25},
+              "request retries must stay bounded to one backoff");
     }
 }
 
@@ -641,12 +599,10 @@ void test_presentation_helpers() {
 int main() {
     try {
         test_ip_validation_and_country_codes();
-        test_public_ip_parser();
         test_ipwhois_parser();
-        test_provider_dual_stack();
-        test_provider_ipv4_only();
-        test_provider_ipv6_only();
-        test_provider_malformed_and_partial();
+        test_provider_single_request_ipv4();
+        test_provider_single_request_ipv6();
+        test_provider_malformed_and_failed_responses();
         test_provider_timeout_retry_and_rate_limit();
         test_controller_async_cache_and_refresh();
         test_controller_failure_not_cached_and_coalesced();

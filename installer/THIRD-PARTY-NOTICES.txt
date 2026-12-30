@@ -16,10 +16,10 @@ MIT License. The license text is installed alongside this notice.
 External network services
 -------------------------
 When Connection Information is enabled or manually refreshed, No2Rage contacts
-api.ipify.org / api6.ipify.org for public IPv4/IPv6 discovery and ipwho.is for
-approximate IP-based location and provider-reported organization data. No
-monitoring history, database contents, targets, credentials, or local files are
-sent. The services may apply their own rate limits, logging, and privacy terms.
+ipwho.is for public IP discovery, approximate IP-based location, and
+provider-reported organization data in a single request. No monitoring history,
+database contents, targets, credentials, or local files are sent. The service
+may apply its own rate limits, logging, and privacy terms.
 
 No warranty
 -----------

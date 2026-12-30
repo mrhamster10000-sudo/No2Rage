@@ -1,33 +1,29 @@
-# No2Rage v1.0.0 release notes
+# No2Rage v1.0.1 release notes
 
 No2Rage is a native Windows x64 network monitoring application with a
 Direct2D/DirectWrite dashboard, SQLite history, smart alerts, read-only
 connection information, DNS management, and a command-line monitoring tool.
 
+## What's changed in v1.0.1
+
+- Replaced the IPify public-address lookup with IPWho
+  (`https://ipwho.is/`), which is reachable on networks where IPify is
+  inaccessible, including some Iranian internet connections.
+- Connection Information now retrieves the public IP address and
+  geolocation/network details in one IPWho request instead of separate IPify
+  discovery and per-address IPWho requests.
+- Unsafe responses are handled without affecting the rest of the dashboard:
+  `success: false`, timeouts, malformed JSON, and network errors surface as
+  lookup errors and are retried only according to the existing bounded rules.
+- UI layout, data presentation, local storage, and upgrade behavior are
+  unchanged.
+
 ## Primary release download
 
-- `No2Rage-Setup-1.0.0-x64.exe`
+- `No2Rage-Setup-1.0.1-x64.exe`
 - A single self-contained Inno Setup installer
 - No CMake, Visual Studio, Python, source code, ZIP extraction, or VC++
   redistributable is required on the target computer
-
-## Highlights
-
-- Native Win32 + Direct2D + DirectWrite dashboard
-- Live monitoring, History, Internet Quality, Targets, DNS Manager, and Settings
-- IPv4 ICMP and hostname target support
-- SQLite persistence with v1-to-v5 schema migrations
-- Session, target, packet-loss, jitter, and recovery alert categories
-- Read-only connection diagnostics and hourly internet-quality analysis
-- Public IPv4/IPv6, approximate IP-based location, and provider-reported ISP
-- DNS catalog with 84 supplied entries, direct DNS benchmarking, adapter DNS
-  management, rollback support, and DNS cache flush
-- Dark and Light themes, red/blue/mono accents, density and motion controls
-- Floating navigation labels that do not resize the sidebar
-- Per-machine Program Files installation with user data kept in
-  `%LOCALAPPDATA%\No2Rage`
-- Legacy `%LOCALAPPDATA%\MOBIN Network Monitor\data` migration preserved
-- `No2Rage-cli.exe` for command-line probing, monitoring, and history analysis
 
 ## Installed files
 
@@ -54,7 +50,7 @@ Shortcuts:
 ## Data and upgrade safety
 
 Settings, monitoring history, DNS catalog state, rollback state, and narrowly
-scoped DNS operation files are stored under:
+scoped DNS operation files remain stored under:
 
 ```text
 %LOCALAPPDATA%\No2Rage
@@ -65,18 +61,12 @@ does not overwrite existing user data. Uninstalling removes only
 installer-owned application files, shortcuts, and uninstall registry entries;
 settings and monitoring history remain available for a later reinstall.
 
-## Optional secondary artifact
-
-`No2Rage-1.0.0-win64.zip` provides the same application as a portable folder.
-Unlike the installer, the portable package contains `portable.marker` and
-stores its data in the `data` folder beside the executables.
-
 ## Release checksums
 
 `SHA256SUMS.txt` is generated in the same `dist` directory as the installer.
-Verify the setup executable before publishing or installing:
+Verify the setup executable before installing:
 
 ```powershell
-Get-FileHash .\No2Rage-Setup-1.0.0-x64.exe -Algorithm SHA256
+Get-FileHash .\No2Rage-Setup-1.0.1-x64.exe -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```

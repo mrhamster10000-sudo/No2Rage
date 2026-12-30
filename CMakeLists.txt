@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(No2Rage VERSION 1.0.0 LANGUAGES C CXX)
+project(No2Rage VERSION 1.0.1 LANGUAGES C CXX)
 
 # The portable Windows package ships without a VC++ redistributable: link the
 # MSVC runtime and C++ standard library statically. Debug keeps the debug CRT.

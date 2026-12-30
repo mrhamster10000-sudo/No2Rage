@@ -1,4 +1,4 @@
-; No2Rage v1.0.0 Windows x64 installer
+; No2Rage v1.0.1 Windows x64 installer
 ; Build through: cmake --build build --config Release --target package_installer
 ; or scripts/build_installer.ps1. The build script supplies the authoritative
 ; AppVersion generated from the CMake project version.

@@ -2246,7 +2246,7 @@ void draw_connection_info(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush
     if (!conn.has_result) {
         draw_text(target, brush, small_left, L"Checking public IP information...",
                   D2D1::RectF(left, card.top + 37.0f, right, card.top + 53.0f), kText);
-        draw_text(target, brush, small_left, L"Contacting api.ipify.org and ipwho.is.",
+        draw_text(target, brush, small_left, L"Contacting ipwho.is.",
                   D2D1::RectF(left, card.top + 54.0f, right, card.top + 70.0f), kTextMuted);
         draw_text(target, brush, small_left, L"Approximate results appear here.",
                   D2D1::RectF(left, card.top + 71.0f, right, card.top + 87.0f), kTextMuted);
@@ -2268,7 +2268,7 @@ void draw_connection_info(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush
             footer = L"Refreshing...";
         } else if (conn.has_last_success) {
             footer = L"Last successful update " + format_local_time(conn.last_success) +
-                     L" \u00B7 via ipify + ipwho.is";
+                     L" \u00B7 via ipwho.is";
         } else {
             footer = L"Not updated yet \u00B7 click Refresh to try again.";
         }
@@ -2340,7 +2340,7 @@ void draw_connection_info(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush
         // Persistent, compact disclosure that the card queried the external
         // providers; the location row itself is labelled approximate IP-based.
         footer = L"Last updated " + format_local_time(conn.last_success) +
-                 L" \u00B7 via ipify + ipwho.is";
+                 L" \u00B7 via ipwho.is";
     } else {
         footer = L"Last updated just now";
     }

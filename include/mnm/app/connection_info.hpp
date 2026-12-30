@@ -5,7 +5,6 @@
 #include <chrono>
 #include <functional>
 #include <memory>
-#include <optional>
 #include <string>
 #include <string_view>
 
@@ -64,11 +63,6 @@ struct GeoLookupResult {
 // returns an empty string for anything that is not a two-letter code.
 [[nodiscard]] std::string normalize_country_code(std::string_view text);
 
-// ipify returns the public address as plain text. The parsed address must be
-// valid and belong to the requested family.
-[[nodiscard]] std::optional<std::string> parse_public_ip_response(
-    IpFamily family, std::string_view body);
-
 // Parses an ipwho.is JSON response. Unknown fields are ignored, missing or
 // wrongly typed required fields and malformed JSON are rejected.
 [[nodiscard]] GeoLookupResult parse_ipwhois_response(std::string_view body);
@@ -95,9 +89,7 @@ public:
 };
 
 struct IpWhoIsProviderConfig {
-    std::string ipv4_discovery_url = "https://api.ipify.org";
-    std::string ipv6_discovery_url = "https://api6.ipify.org";
-    std::string geo_base_url = "https://ipwho.is/";
+    std::string lookup_url = "https://ipwho.is/";
     std::chrono::milliseconds request_timeout{4000};
     std::chrono::milliseconds retry_backoff{300};
     int max_attempts = 2;
@@ -105,10 +97,10 @@ struct IpWhoIsProviderConfig {
     std::function<void(std::chrono::milliseconds)> sleep;
 };
 
-// Public IPv4/IPv6 discovery uses the keyless ipify family endpoints, then
-// each detected address is resolved through the keyless ipwho.is free
-// endpoint. Only those two hosts receive requests: no target list, history,
-// database content, or local files are ever included.
+// Public IP discovery and approximate geolocation/network data are retrieved
+// in one request to the keyless ipwho.is endpoint. Only that host receives
+// requests: no target list, history, database content, or local files are ever
+// included.
 class IpWhoIsConnectionProvider final : public ConnectionLookupProvider {
 public:
     IpWhoIsConnectionProvider(std::shared_ptr<HttpClient> client,
@@ -126,10 +118,7 @@ private:
         std::chrono::seconds retry_after{0};
     };
 
-    // `retry_network_errors` is false for family discovery: a network failure
-    // on the IPv6-only host usually means the connection has no IPv6 route,
-    // so retrying would only add delay.
-    [[nodiscard]] FetchOutcome fetch(const std::string& url, bool retry_network_errors = true);
+    [[nodiscard]] FetchOutcome fetch(const std::string& url);
 
     std::shared_ptr<HttpClient> client_;
     IpWhoIsProviderConfig config_;
