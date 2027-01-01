@@ -29,9 +29,32 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-// Non-elevated supplementary IPv4 echo client using Windows IP Helper RAII
-// handles. IPv6 returns Unsupported, not a DNS failure. Cancellation closes
-// active echo handles to release the bounded IcmpSendEcho wait.
+// Direct, non-elevated TCP DNS client. It connects to the selected literal
+// address on TCP port 53 (an explicit port override exists only for tests),
+// frames the DNS query with its two-byte length prefix, validates the framed
+// response, and never falls back to UDP. Latency is recorded only for a valid
+// response, never for connection or timeout errors.
+class WindowsTcpDnsQueryClient final : public DnsQueryClient {
+public:
+    explicit WindowsTcpDnsQueryClient(std::uint16_t port = 53);
+    ~WindowsTcpDnsQueryClient() override;
+    WindowsTcpDnsQueryClient(const WindowsTcpDnsQueryClient&) = delete;
+    WindowsTcpDnsQueryClient& operator=(const WindowsTcpDnsQueryClient&) = delete;
+
+    [[nodiscard]] DnsQueryResult query(const DnsQueryRequest& request,
+                                       std::stop_token stop) override;
+    void cancel_pending() noexcept override;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// Non-elevated supplementary IPv4/IPv6 echo client using Windows IP Helper
+// RAII handles (IcmpCreateFile/IcmpSendEcho and Icmp6CreateFile/Icmp6SendEcho2).
+// Unsupported, access-denied and pre-send failures are never counted as packet
+// loss, and ICMP failures never affect direct DNS results. Cancellation closes
+// active echo handles to release the bounded echo wait.
 class WindowsIcmpEchoClient final : public IcmpEchoClient {
 public:
     WindowsIcmpEchoClient();
@@ -50,11 +73,21 @@ private:
 
 namespace detail {
 // Wire-format helpers for deterministic, network-free tests.
-enum class DnsPacketStatus { Valid, IdMismatch, Invalid, ResponseError };
+enum class DnsPacketStatus {
+    Valid,
+    NoData,
+    IdMismatch,
+    Invalid,
+    ResponseError,
+    Truncated
+};
 
 struct DnsResponseCheck {
     DnsPacketStatus status = DnsPacketStatus::Invalid;
     std::optional<std::uint8_t> rcode;
+    DnsResponseClass response_class = DnsResponseClass::MalformedOrMismatch;
+    std::optional<std::uint16_t> answer_count;
+    bool truncated = false;
     std::string error;
 };
 
@@ -63,6 +96,6 @@ struct DnsResponseCheck {
                                           std::string* error = nullptr);
 [[nodiscard]] DnsResponseCheck validate_dns_response_packet(
     const std::vector<std::uint8_t>& packet, std::uint16_t expected_id,
-    std::string_view query_name, DnsProtocol protocol);
+    std::string_view query_name, DnsProtocol protocol, bool tcp_transport = false);
 }  // namespace detail
 }  // namespace mnm

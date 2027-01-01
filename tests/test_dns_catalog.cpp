@@ -1717,32 +1717,22 @@ void test_address_warnings_for_custom_entries() {
               contains(catalog.address_warning(broken), "not-an-address"),
           "an invalid address must count as non-global");
 }
-void test_benchmark_ui_duration_and_concurrency_helpers() {
-    using namespace std::chrono_literals;
+void test_benchmark_ui_count_and_concurrency_helpers() {
     using namespace ui::win32;
-    std::chrono::milliseconds duration;
-    std::wstring error;
-    check(dns_benchmark_duration_ms(DnsBenchmarkDurationPreset::FiveSeconds, L"", duration, &error) &&
-              duration == 5000ms && error.empty(),
-          "the five-second UI preset must be exactly 5000 ms");
-    check(dns_benchmark_duration_ms(DnsBenchmarkDurationPreset::TenSeconds, L"", duration) &&
-              duration == 10000ms,
-          "the ten-second UI preset must be exactly 10000 ms");
-    for (const auto& input : {std::wstring(L"2000"), std::wstring(L"3333"),
-                              std::wstring(L"60000"), std::wstring(L"02000")}) {
-        check(dns_benchmark_parse_custom_duration(input, duration, &error) && error.empty(),
-              "in-range numeric custom durations must be accepted");
-    }
-    check(dns_benchmark_parse_custom_duration(L"3333", duration) && duration == 3333ms,
-          "custom duration must preserve the entered milliseconds");
-    for (const auto& input : {std::wstring(L""), std::wstring(L"1999"), std::wstring(L"60001"),
-                              std::wstring(L"-2000"), std::wstring(L"3.5"), std::wstring(L"abc"),
-                              std::wstring(L"2000 "), std::wstring(L"1000000")}) {
-        error.clear();
-        check(!dns_benchmark_parse_custom_duration(input, duration, &error) && !error.empty() &&
-                  duration == 0ms,
-              "invalid custom durations must be rejected instead of silently clamped");
-    }
+    check(dns_benchmark_step_queries(0, false) == 1 && dns_benchmark_step_queries(1, false) == 1 &&
+              dns_benchmark_step_queries(1, true) == 2 &&
+              dns_benchmark_step_queries(5, true) == 6 &&
+              dns_benchmark_step_queries(100, true) == 100 &&
+              dns_benchmark_step_queries(1000, true) == 100,
+          "the DNS queries-per-server stepper must stay within one-to-one-hundred bounds");
+    check(dns_benchmark_step_icmp_probes(0, false) == 1 &&
+              dns_benchmark_step_icmp_probes(1, false) == 1 &&
+              dns_benchmark_step_icmp_probes(5, false) == 4 &&
+              dns_benchmark_step_icmp_probes(5, true) == 6 &&
+              dns_benchmark_step_icmp_probes(100, true) == 100 &&
+              dns_benchmark_step_icmp_probes(1000, true) == 100 &&
+              dns_benchmark_step_icmp_probes(1000, false) == 99,
+          "the ICMP probes-per-server stepper must stay within one-to-one-hundred bounds");
     check(dns_benchmark_step_concurrency(0, false) == 1 &&
               dns_benchmark_step_concurrency(1, false) == 1 &&
               dns_benchmark_step_concurrency(1, true) == 2 &&
@@ -1750,8 +1740,101 @@ void test_benchmark_ui_duration_and_concurrency_helpers() {
           "the UI concurrency stepper must stay within the engine's one-to-eight bounds");
     DnsUiState state;
     check(!state.benchmark.open && !state.benchmark.running &&
-              state.benchmark.concurrency == 4 && state.benchmark.icmp_enabled,
-          "opening state must be idle with concurrency four and optional ICMP visible by default");
+              state.benchmark.dns_queries_per_server == 5 &&
+              state.benchmark.icmp_probes_per_server == 5 &&
+              state.benchmark.concurrency == 4 && state.benchmark.icmp_enabled &&
+              !state.benchmark.tcp_enabled,
+          "opening state must be idle with five queries, five ICMP probes, concurrency four and optional ICMP visible by default");
+
+    DnsBenchmarkSnapshot snapshot;
+    snapshot.plan.dns_queries_per_server = 2;
+    snapshot.plan.icmp_probes_per_server = 2;
+    snapshot.plan.udp_enabled = true;
+    snapshot.plan.tcp_enabled = true;
+    snapshot.plan.icmp_enabled = true;
+    snapshot.expected_requests = 6;
+    snapshot.attempted_requests = 3;
+    snapshot.completed_requests = 2;
+    snapshot.elapsed = std::chrono::milliseconds(1500);
+    const std::wstring progress = dns_benchmark_request_progress_text(snapshot);
+    check(progress.find(L"2/6 completed") != std::wstring::npos &&
+              progress.find(L"3 attempted") != std::wstring::npos &&
+              progress.find(L"1.5 s") != std::wstring::npos,
+          "benchmark progress text must show completed/expected, attempted and elapsed");
+
+    DnsBenchmarkTargetMetrics metrics;
+    metrics.expected_requests = 6;
+    metrics.attempted_requests = 2;
+    metrics.completed_requests = 1;
+    snapshot.status = DnsBenchmarkStatus::Running;
+    check(dns_benchmark_target_status(metrics, snapshot, false).text == L"Testing 1/6" &&
+              dns_benchmark_target_status(metrics, snapshot, false).kind ==
+                  DnsBenchmarkTargetStatusUi::Kind::Running,
+          "a target in progress must show its completed/expected request count");
+    check(dns_benchmark_target_status(metrics, snapshot, true).text == L"Cancelling" &&
+              dns_benchmark_target_status(metrics, snapshot, true).kind ==
+                  DnsBenchmarkTargetStatusUi::Kind::Cancelled,
+          "a stopping target must show Cancelling");
+    DnsBenchmarkTargetMetrics untouched;
+    untouched.expected_requests = 6;
+    DnsBenchmarkSnapshot cancelled = snapshot;
+    cancelled.status = DnsBenchmarkStatus::Cancelled;
+    cancelled.cancelled = true;
+    check(dns_benchmark_target_status(untouched, cancelled, false).text == L"Not tested" &&
+              dns_benchmark_target_status(untouched, cancelled, false).kind ==
+                  DnsBenchmarkTargetStatusUi::Kind::NotTested,
+          "an untouched target in a cancelled run must show Not tested");
+    metrics.cancelled = true;
+    check(dns_benchmark_target_status(metrics, cancelled, false).text == L"Cancelled · 1/6" &&
+              dns_benchmark_target_status(metrics, cancelled, false).kind ==
+                  DnsBenchmarkTargetStatusUi::Kind::Cancelled,
+          "an attempted unfinished target must show Cancelled with partial counts");
+    DnsBenchmarkTargetMetrics completed;
+    completed.expected_requests = 6;
+    completed.attempted_requests = 6;
+    completed.completed_requests = 6;
+    completed.dns.successful_queries = 2;
+    completed.tcp.successful_queries = 2;
+    completed.icmp.sent = 2;
+    completed.icmp.received = 2;
+    completed.completed = true;
+    check(dns_benchmark_target_status(completed, snapshot, false).text == L"Completed" &&
+              dns_benchmark_target_status(completed, snapshot, false).kind ==
+                  DnsBenchmarkTargetStatusUi::Kind::Completed,
+          "a fully attempted target must show Completed");
+    completed.cancelled = true;
+    check(dns_benchmark_target_status(completed, snapshot, false).text ==
+                  L"Completed · cancelled sample" &&
+              dns_benchmark_target_status(completed, snapshot, false).kind ==
+                  DnsBenchmarkTargetStatusUi::Kind::Completed,
+          "a target completed before cancellation must keep its completed state");
+    DnsBenchmarkTargetMetrics unsupported;
+    unsupported.expected_requests = 6;
+    unsupported.attempted_requests = 6;
+    unsupported.completed_requests = 6;
+    unsupported.completed = true;
+    unsupported.dns.unsupported_queries = 2;
+    unsupported.tcp.unsupported_queries = 2;
+    unsupported.icmp.unsupported = 2;
+    check(dns_benchmark_target_all_unsupported(unsupported, snapshot.plan),
+          "a target whose every planned request is Unsupported must be recognised");
+    check(dns_benchmark_target_status(unsupported, snapshot, false).text == L"Unsupported" &&
+              dns_benchmark_target_status(unsupported, snapshot, false).kind ==
+                  DnsBenchmarkTargetStatusUi::Kind::Unsupported,
+          "an all-unsupported target must show Unsupported");
+    unsupported.icmp.unsupported = 1;
+    unsupported.icmp.access_denied = 1;
+    check(!dns_benchmark_target_all_unsupported(unsupported, snapshot.plan) &&
+              dns_benchmark_target_status(unsupported, snapshot, false).text == L"Completed",
+          "a mixed unsupported/access-denied target must not be labelled all-unsupported");
+    DnsBenchmarkSnapshot failed = snapshot;
+    failed.status = DnsBenchmarkStatus::Failed;
+    metrics.cancelled = false;
+    check(dns_benchmark_target_status(metrics, failed, false).text == L"Incomplete · 1/6" &&
+              dns_benchmark_target_status(metrics, failed, false).kind ==
+                  DnsBenchmarkTargetStatusUi::Kind::Failed &&
+              dns_benchmark_target_status(untouched, failed, false).text == L"Not tested",
+          "failed runs must distinguish attempted incomplete targets from untouched targets");
 }
 
 void test_benchmark_ui_literal_target_helpers() {
@@ -1843,7 +1926,7 @@ void test_benchmark_ui_summary_and_protocol_text() {
     using namespace ui::win32;
     DnsBenchmarkSnapshot snapshot;
     snapshot.status = DnsBenchmarkStatus::Running;
-    snapshot.targets.resize(4);
+    snapshot.targets.resize(5);
     snapshot.targets[0].target = {"1.1.1.1", DnsProtocol::Ipv4, "One"};
     snapshot.targets[0].completed = true;
     snapshot.targets[0].dns.successful_queries = 10;
@@ -1862,10 +1945,25 @@ void test_benchmark_ui_summary_and_protocol_text() {
     snapshot.targets[3].cancelled = true;
     snapshot.targets[3].dns.successful_queries = 1;
     snapshot.targets[3].dns.average_response_ms = 0.2;
+    snapshot.targets[4].target = {"9.9.9.9", DnsProtocol::Ipv4, "Not tested"};
+    snapshot.targets[4].completed = false;
+    snapshot.targets[0].tcp.successful_queries = 4;
+    snapshot.targets[0].tcp.average_response_ms = 50.0;
+    snapshot.targets[1].tcp.successful_queries = 1;
+    snapshot.targets[1].tcp.failed_queries = 1;
+    snapshot.targets[1].tcp.unsupported_queries = 2;
+    snapshot.targets[1].tcp.average_response_ms = 100.0;
+    snapshot.targets[2].tcp.successful_queries = 99;
+    snapshot.targets[2].tcp.failed_queries = 37;
+    snapshot.targets[2].tcp.unsupported_queries = 9;
+    snapshot.targets[2].tcp.average_response_ms = 0.1;
+    snapshot.targets[3].tcp.successful_queries = 88;
+    snapshot.targets[3].tcp.average_response_ms = 0.2;
+    snapshot.targets[4].tcp.failed_queries = 77;
     const DnsBenchmarkComparisonUi summary = dns_benchmark_comparative_summary(snapshot);
-    check(summary.completed_targets == 2 && summary.total_targets == 4 &&
+    check(summary.completed_targets == 2 && summary.total_targets == 5 &&
               summary.dns_successful_queries == 12 && summary.dns_failed_queries == 1,
-          "comparative counts must include only completed, non-cancelled targets");
+          "comparative counts must include only attempted, completed, non-cancelled targets");
     check(summary.best_dns_response_ms && std::abs(*summary.best_dns_response_ms - 10.0) < 0.000001 &&
               summary.average_dns_response_ms &&
               std::abs(*summary.average_dns_response_ms - 140.0 / 12.0) < 0.000001 &&
@@ -1873,6 +1971,15 @@ void test_benchmark_ui_summary_and_protocol_text() {
           "best and average DNS response must be sample-weighted and exclude partial targets");
     check(std::abs(summary.dns_failure_percent - 100.0 / 13.0) < 0.000001,
           "comparative DNS failure percentage must use successful and failed DNS attempts only");
+    check(summary.tcp_successful_queries == 5 && summary.tcp_failed_queries == 1 &&
+              summary.tcp_unsupported_queries == 2 && summary.dns_unsupported_queries == 0 &&
+              summary.best_tcp_response_ms &&
+              std::abs(*summary.best_tcp_response_ms - 50.0) < 0.000001 &&
+              summary.average_tcp_response_ms &&
+              std::abs(*summary.average_tcp_response_ms - 60.0) < 0.000001 &&
+              summary.best_tcp_target_label == L"One" &&
+              std::abs(summary.tcp_failure_percent - 100.0 / 6.0) < 0.000001,
+          "TCP comparison metrics must aggregate TCP samples independently of UDP");
 
     DnsBenchmarkTargetMetrics metrics;
     metrics.dns.failed_queries = 5;
@@ -1881,41 +1988,371 @@ void test_benchmark_ui_summary_and_protocol_text() {
     metrics.icmp.received = 5;
     metrics.icmp.lost = 0;
     metrics.icmp.loss_percent = 0.0;
+    metrics.icmp.min_rtt_ms = 1.0;
     metrics.icmp.average_rtt_ms = 2.0;
+    metrics.icmp.max_rtt_ms = 3.0;
     metrics.icmp.jitter_ms = 0.5;
     const std::wstring dns_text = dns_benchmark_dns_metrics_text(metrics.dns);
-    const std::wstring icmp_text =
-        dns_benchmark_icmp_metrics_text(metrics.icmp, DnsProtocol::Ipv4, true);
-    check(dns_text.find(L"latest") != std::wstring::npos &&
-              dns_text.find(L"average") != std::wstring::npos &&
-              dns_text.find(L"jitter") != std::wstring::npos &&
-              dns_text.find(L"success") != std::wstring::npos &&
-              dns_text.find(L"failed 5") != std::wstring::npos &&
-              dns_text.find(L"failure 100.0%") != std::wstring::npos &&
+    const std::wstring icmp_text = dns_benchmark_icmp_metrics_text(metrics.icmp, true);
+    check(dns_text.find(L"UDP/53:") != std::wstring::npos &&
+              dns_text.find(L"success 0") != std::wstring::npos &&
+              dns_text.find(L"timeout 0") != std::wstring::npos &&
+              dns_text.find(L"errors 0") != std::wstring::npos &&
+              dns_text.find(L"loss 100.0%") != std::wstring::npos &&
+              dns_text.find(L"min N/A") != std::wstring::npos &&
+              dns_text.find(L"avg N/A") != std::wstring::npos &&
+              dns_text.find(L"max N/A") != std::wstring::npos &&
+              dns_text.find(L"jitter N/A") != std::wstring::npos &&
               dns_text.find(L"ICMP") == std::wstring::npos,
-          "DNS response, jitter and failure metrics must be labelled independently of ICMP");
+          "DNS response, jitter and loss metrics must be labelled independently of ICMP");
     check(icmp_text.find(L"sent 5") != std::wstring::npos &&
               icmp_text.find(L"received 5") != std::wstring::npos &&
               icmp_text.find(L"lost 0") != std::wstring::npos &&
               icmp_text.find(L"loss 0.0%") != std::wstring::npos &&
-              icmp_text.find(L"avg RTT") != std::wstring::npos &&
-              icmp_text.find(L"jitter") != std::wstring::npos &&
+              icmp_text.find(L"min RTT 1.0 ms") != std::wstring::npos &&
+              icmp_text.find(L"avg RTT 2.0 ms") != std::wstring::npos &&
+              icmp_text.find(L"max RTT 3.0 ms") != std::wstring::npos &&
+              icmp_text.find(L"jitter 0.5 ms") != std::wstring::npos &&
               icmp_text.find(L"100.0%") == std::wstring::npos,
           "DNS failures must never be formatted as ICMP loss");
+    DnsBenchmarkIcmpMetrics timeouts;
+    timeouts.sent = 5;
+    timeouts.lost = 5;
+    timeouts.timeouts = 4;
+    timeouts.errors = 1;
+    timeouts.loss_percent = 100.0;
+    const std::wstring timeout_text = dns_benchmark_icmp_metrics_text(timeouts, true);
+    check(timeout_text.find(L"loss 100.0%") != std::wstring::npos &&
+              timeout_text.find(L"timeouts 4") != std::wstring::npos &&
+              timeout_text.find(L"errors 1") != std::wstring::npos &&
+              timeout_text.find(L"min RTT N/A") != std::wstring::npos &&
+              timeout_text.find(L"avg RTT N/A") != std::wstring::npos &&
+              timeout_text.find(L"max RTT N/A") != std::wstring::npos &&
+              timeout_text.find(L"jitter N/A") != std::wstring::npos &&
+              timeout_text.find(L"0.0 ms") == std::wstring::npos,
+          "all-timeout ICMP must show loss with N/A latency/jitter, never fake zeros");
     DnsBenchmarkIcmpMetrics unsupported;
     unsupported.unsupported = 3;
-    const std::wstring unsupported_text =
-        dns_benchmark_icmp_metrics_text(unsupported, DnsProtocol::Ipv6, true);
+    const std::wstring unsupported_text = dns_benchmark_icmp_metrics_text(unsupported, true);
     check(unsupported_text.find(L"ICMP: Unsupported") != std::wstring::npos &&
               unsupported_text.find(L"sent 0") != std::wstring::npos &&
               unsupported_text.find(L"lost 0") != std::wstring::npos &&
-              unsupported_text.find(L"loss -%") != std::wstring::npos,
-          "IPv6 ICMP must explicitly show Unsupported rather than packet loss");
+              unsupported_text.find(L"loss N/A") != std::wstring::npos &&
+              unsupported_text.find(L"unsupported 3") != std::wstring::npos,
+          "unsupported ICMP must explicitly show Unsupported rather than packet loss");
+    DnsBenchmarkIcmpMetrics not_sent;
+    not_sent.not_sent = 2;
+    not_sent.access_denied = 1;
+    const std::wstring not_sent_text = dns_benchmark_icmp_metrics_text(not_sent, true);
+    check(not_sent_text.find(L"ICMP: Access denied") != std::wstring::npos &&
+              not_sent_text.find(L"sent 0") != std::wstring::npos &&
+              not_sent_text.find(L"lost 0") != std::wstring::npos &&
+              not_sent_text.find(L"loss N/A") != std::wstring::npos &&
+              not_sent_text.find(L"access denied 1") != std::wstring::npos &&
+              not_sent_text.find(L"not sent 2") != std::wstring::npos,
+          "pre-send ICMP outcomes must be reported without being shown as packet loss");
+    DnsBenchmarkIcmpMetrics pre_send;
+    pre_send.not_sent = 1;
+    const std::wstring pre_send_text = dns_benchmark_icmp_metrics_text(pre_send, true);
+    check(pre_send_text.find(L"ICMP: Not sent") != std::wstring::npos &&
+              pre_send_text.find(L"loss N/A") != std::wstring::npos &&
+              pre_send_text.find(L"not sent 1") != std::wstring::npos,
+          "an unreachable/not-sent target must not be shown as packet loss");
+    const std::wstring not_tested_text =
+        dns_benchmark_icmp_metrics_text(DnsBenchmarkIcmpMetrics{}, true);
+    check(not_tested_text.find(L"ICMP: Not tested") != std::wstring::npos &&
+              not_tested_text.find(L"no echo probes were sent") != std::wstring::npos,
+          "enabled ICMP with no attempts must show Not tested");
+    DnsBenchmarkIcmpMetrics unreachable;
+    unreachable.sent = 3;
+    unreachable.lost = 3;
+    unreachable.network_unreachable = 1;
+    unreachable.timeouts = 2;
+    unreachable.loss_percent = 100.0;
+    const std::wstring unreachable_text = dns_benchmark_icmp_metrics_text(unreachable, true);
+    check(unreachable_text.find(L"ICMP: No replies") != std::wstring::npos &&
+              unreachable_text.find(L"unreachable 1") != std::wstring::npos &&
+              unreachable_text.find(L"timeouts 2") != std::wstring::npos &&
+              unreachable_text.find(L"loss 100.0%") != std::wstring::npos,
+          "transmitted ICMP with no replies must report timeout/unreachable outcomes as loss");
+    check(dns_benchmark_number(-1.0) == L"N/A" &&
+              dns_benchmark_percent_text(false, 0.0) == L"N/A" &&
+              dns_benchmark_latency_text(std::nullopt) == L"N/A",
+          "unavailable numeric UI values must render as N/A without stray percent signs");
     const std::wstring disabled_text =
-        dns_benchmark_icmp_metrics_text(DnsBenchmarkIcmpMetrics{}, DnsProtocol::Ipv4, false);
+        dns_benchmark_icmp_metrics_text(DnsBenchmarkIcmpMetrics{}, false);
     check(disabled_text.find(L"ICMP: Disabled") != std::wstring::npos &&
-              disabled_text.find(L"no echo packets were sent") != std::wstring::npos,
+              disabled_text.find(L"no echo probes were sent") != std::wstring::npos,
           "disabled ICMP must not imply that echo was attempted or unsupported");
+
+    DnsBenchmarkTargetMetrics tcp_metrics;
+    tcp_metrics.tcp.successful_queries = 3;
+    tcp_metrics.tcp.failed_queries = 2;
+    tcp_metrics.tcp.timeouts = 1;
+    tcp_metrics.tcp.errors = 1;
+    tcp_metrics.tcp.failure_percent = 40.0;
+    tcp_metrics.tcp.min_response_ms = 12.5;
+    tcp_metrics.tcp.average_response_ms = 20.0;
+    tcp_metrics.tcp.max_response_ms = 30.0;
+    tcp_metrics.tcp.jitter_ms = 7.5;
+    const std::wstring tcp_text =
+        dns_benchmark_dns_metrics_text(tcp_metrics.tcp, L"TCP/53", true);
+    check(tcp_text.find(L"TCP/53:") != std::wstring::npos &&
+              tcp_text.find(L"success 3") != std::wstring::npos &&
+              tcp_text.find(L"timeout 1") != std::wstring::npos &&
+              tcp_text.find(L"errors 1") != std::wstring::npos &&
+              tcp_text.find(L"loss 40.0%") != std::wstring::npos &&
+              tcp_text.find(L"min 12.5 ms") != std::wstring::npos &&
+              tcp_text.find(L"avg 20.0 ms") != std::wstring::npos &&
+              tcp_text.find(L"max 30.0 ms") != std::wstring::npos &&
+              tcp_text.find(L"jitter 7.5 ms") != std::wstring::npos &&
+              tcp_text.find(L"UDP") == std::wstring::npos,
+          "TCP metrics must be labelled with the TCP transport and all required outcomes");
+    const std::wstring tcp_disabled_text =
+        dns_benchmark_dns_metrics_text(tcp_metrics.tcp, L"TCP/53", false);
+    check(tcp_disabled_text.find(L"TCP/53: Disabled") != std::wstring::npos &&
+              tcp_disabled_text.find(L"no queries were sent") != std::wstring::npos &&
+              tcp_disabled_text.find(L"loss") == std::wstring::npos &&
+              tcp_disabled_text.find(L"0.0") == std::wstring::npos,
+          "disabled TCP must show Disabled without loss or fake latency values");
+    const std::wstring tcp_not_tested_text =
+        dns_benchmark_dns_metrics_text(DnsBenchmarkDnsMetrics{}, L"TCP/53", true);
+    check(tcp_not_tested_text.find(L"TCP/53: Not tested") != std::wstring::npos &&
+              tcp_not_tested_text.find(L"no queries were sent") != std::wstring::npos &&
+              tcp_not_tested_text.find(L"N/A") == std::wstring::npos,
+          "TCP with no attempts must show Not tested instead of fake metrics");
+    DnsBenchmarkDnsMetrics tcp_unsupported;
+    tcp_unsupported.unsupported_queries = 2;
+    const std::wstring tcp_unsupported_text =
+        dns_benchmark_dns_metrics_text(tcp_unsupported, L"TCP/53", true);
+    check(tcp_unsupported_text.find(L"TCP/53: Unsupported") != std::wstring::npos &&
+              tcp_unsupported_text.find(L"no queries were sent") != std::wstring::npos,
+          "unavailable TCP transport must show Unsupported without implying UDP fallback");
+    const std::wstring summary_disabled =
+        dns_benchmark_transport_summary_text(L"TCP/53", false, 0, 0, 0, 0.0);
+    check(summary_disabled == L"TCP/53: Disabled",
+          "disabled transport summary must not imply queries or loss");
+    check(dns_benchmark_transport_summary_text(L"TCP/53", true, 0, 0, 0, 0.0) ==
+              L"TCP/53: Not tested",
+          "enabled transport with no attempts must summarize as Not tested");
+    check(dns_benchmark_transport_summary_text(L"TCP/53", true, 0, 0, 2, 0.0) ==
+              L"TCP/53: Unsupported",
+          "enabled transport with only unsupported attempts must summarize as Unsupported");
+    const std::wstring summary_tcp =
+        dns_benchmark_transport_summary_text(L"TCP/53", true, 3, 2, 1, 40.0);
+    check(summary_tcp.find(L"TCP/53: success 3") != std::wstring::npos &&
+              summary_tcp.find(L"failed 2") != std::wstring::npos &&
+              summary_tcp.find(L"loss 40.0%") != std::wstring::npos &&
+              summary_tcp.find(L"unsupported 1") != std::wstring::npos &&
+              summary_tcp.find(L"UDP") == std::wstring::npos,
+          "per-transport summary must keep UDP and TCP outcomes separate");
+}
+
+void test_benchmark_ui_query_name_and_detailed_metrics_text() {
+    using namespace ui::win32;
+    const DnsBenchmarkUiState defaults;
+    check(defaults.query_name == L"example.com" && !defaults.query_focus,
+          "the benchmark query hostname must default to example.com");
+    const auto blank = dns_benchmark_query_name_from_text(L"");
+    const auto lower = dns_benchmark_query_name_from_text(L"example.com");
+    const auto mixed = dns_benchmark_query_name_from_text(L"Example.COM.");
+    const auto root = dns_benchmark_query_name_from_text(L".");
+    check(blank && *blank == "example.com" && lower && *lower == "example.com" &&
+              mixed && *mixed == "Example.COM." && root && *root == ".",
+          "valid hostnames and the blank default must produce query names");
+    check(!dns_benchmark_query_name_from_text(L"bad name") &&
+              !dns_benchmark_query_name_from_text(L" example.com") &&
+              !dns_benchmark_query_name_from_text(L"example.com ") &&
+              !dns_benchmark_query_name_from_text(L"-bad.example") &&
+              !dns_benchmark_query_name_from_text(L"bad..example") &&
+              !dns_benchmark_query_name_from_text(L"ex\u00e4mple.com") &&
+              !dns_benchmark_query_name_from_text(std::wstring(64, L'a') + L".com"),
+          "malformed, whitespace, non-ASCII and overlong hostnames must be rejected");
+
+    DnsBenchmarkDnsMetrics metrics;
+    metrics.successful_queries = 4;
+    metrics.first_response_ms = 12.0;
+    metrics.subsequent_successful_queries = 3;
+    metrics.subsequent_average_response_ms = 25.0;
+    metrics.subsequent_median_response_ms = 20.0;
+    metrics.failed_queries = 9;
+    metrics.errors = 8;
+    metrics.timeouts = 1;
+    metrics.nodata_responses = 1;
+    metrics.nxdomain_responses = 1;
+    metrics.servfail_responses = 1;
+    metrics.refused_responses = 1;
+    metrics.truncated_responses = 1;
+    metrics.other_rcode_responses = 1;
+    metrics.malformed_responses = 1;
+    metrics.transport_errors = 1;
+    const std::wstring text = dns_benchmark_dns_metrics_text(metrics, L"TCP/53", true);
+    check(text.find(L"first 12.0 ms") != std::wstring::npos &&
+              text.find(L"repeat avg 25.0 ms") != std::wstring::npos &&
+              text.find(L"repeat median 20.0 ms") != std::wstring::npos &&
+              text.find(L"cache-affected") != std::wstring::npos &&
+              text.find(L"NODATA 1") != std::wstring::npos &&
+              text.find(L"NXDOMAIN 1") != std::wstring::npos &&
+              text.find(L"SERVFAIL 1") != std::wstring::npos &&
+              text.find(L"REFUSED 1") != std::wstring::npos &&
+              text.find(L"truncated 1") != std::wstring::npos &&
+              text.find(L"other-rcode 1") != std::wstring::npos &&
+              text.find(L"malformed 1") != std::wstring::npos &&
+              text.find(L"transport 1") != std::wstring::npos,
+          "DNS text must show first/subsequent samples, median, cache caveat and detailed classes");
+    DnsBenchmarkDnsMetrics single = metrics;
+    single.subsequent_successful_queries = 0;
+    single.subsequent_average_response_ms.reset();
+    single.subsequent_median_response_ms.reset();
+    const std::wstring single_text = dns_benchmark_dns_metrics_text(single, L"UDP/53", true);
+    check(single_text.find(L"first 12.0 ms") != std::wstring::npos &&
+              single_text.find(L"repeat avg") == std::wstring::npos &&
+              single_text.find(L"cache-affected") == std::wstring::npos,
+          "a single successful response must not fabricate repeated-sample statistics");
+}
+
+void test_benchmark_ui_simplified_ping_presentation() {
+    using namespace ui::win32;
+    DnsBenchmarkUiState defaults;
+    check(!defaults.advanced_open,
+          "Advanced Diagnostics must be collapsed by default so technical controls stay hidden");
+
+    DnsBenchmarkSnapshot snapshot;
+    snapshot.status = DnsBenchmarkStatus::Running;
+    snapshot.plan.icmp_enabled = true;
+
+    // A real ICMP reply must show green Ping even when every DNS query failed.
+    DnsBenchmarkTargetMetrics metrics;
+    metrics.dns.failed_queries = 5;
+    metrics.dns.failure_percent = 100.0;
+    metrics.icmp.sent = 5;
+    metrics.icmp.received = 5;
+    metrics.icmp.lost = 0;
+    metrics.icmp.loss_percent = 0.0;
+    metrics.icmp.latest_rtt_ms = 12.3;
+    metrics.icmp.average_rtt_ms = 14.2;
+    metrics.icmp.jitter_ms = 1.5;
+    DnsBenchmarkPingStatusUi ping = dns_benchmark_ping_status(metrics, snapshot, false);
+    check(ping.kind == DnsBenchmarkPingStatusUi::Kind::Reachable && ping.green &&
+              ping.status == L"Reachable" && ping.latest == L"12.3 ms" &&
+              ping.average == L"14.2 ms" && ping.jitter == L"1.5 ms" && ping.loss == L"0.0%",
+          "successful ICMP must produce green Reachable Ping with RTT/jitter/loss even when DNS fails");
+
+    // Live partial replies keep green Ping and report real loss/reply count.
+    metrics.icmp.received = 3;
+    metrics.icmp.lost = 2;
+    metrics.icmp.loss_percent = 40.0;
+    metrics.icmp.latest_rtt_ms = 15.0;
+    metrics.icmp.average_rtt_ms = 16.0;
+    metrics.icmp.jitter_ms = 2.0;
+    ping = dns_benchmark_ping_status(metrics, snapshot, false);
+    check(ping.green && ping.kind == DnsBenchmarkPingStatusUi::Kind::Reachable &&
+              ping.status == L"Reachable (3/5 replies)" && ping.latest == L"15.0 ms" &&
+              ping.average == L"16.0 ms" && ping.jitter == L"2.0 ms" && ping.loss == L"40.0%",
+          "partial ICMP replies must stay green while showing replies and packet loss");
+
+    // Jitter needs at least two successful samples; never fabricate it.
+    metrics.icmp.jitter_ms.reset();
+    metrics.icmp.latest_rtt_ms = 0.0;
+    metrics.icmp.loss_percent = 33.333333;
+    metrics.icmp.sent = 3;
+    metrics.icmp.received = 2;
+    metrics.icmp.lost = 1;
+    ping = dns_benchmark_ping_status(metrics, snapshot, false);
+    check(ping.latest == L"0.0 ms" && ping.jitter == L"N/A" && ping.loss == L"33.3%",
+          "unavailable jitter must render N/A while real zero RTT and rounded loss remain valid");
+
+    // All-loss ICMP is not green and has no fabricated latency.
+    DnsBenchmarkTargetMetrics no_reply;
+    no_reply.dns.failed_queries = 5;
+    no_reply.icmp.sent = 5;
+    no_reply.icmp.lost = 5;
+    no_reply.icmp.timeouts = 4;
+    no_reply.icmp.errors = 1;
+    no_reply.icmp.loss_percent = 100.0;
+    ping = dns_benchmark_ping_status(no_reply, snapshot, false);
+    check(ping.kind == DnsBenchmarkPingStatusUi::Kind::NoReply && !ping.green &&
+              ping.status == L"No reply" && ping.latest == L"N/A" && ping.average == L"N/A" &&
+              ping.jitter == L"N/A" && ping.loss == L"100.0%",
+          "ICMP with no replies must report No reply with N/A latency and real 100% loss");
+
+    // Unsupported or blocked ICMP is neutral, never loss or a red Ping.
+    DnsBenchmarkTargetMetrics unavailable;
+    unavailable.icmp.unsupported = 3;
+    unavailable.icmp.access_denied = 1;
+    unavailable.icmp.not_sent = 1;
+    ping = dns_benchmark_ping_status(unavailable, snapshot, false);
+    check(ping.kind == DnsBenchmarkPingStatusUi::Kind::Unavailable && !ping.green &&
+              ping.status == L"Unavailable" && ping.latest == L"N/A" &&
+              ping.average == L"N/A" && ping.jitter == L"N/A" && ping.loss == L"N/A",
+          "unsupported/access-denied/not-sent ICMP must be neutral Unavailable with N/A metrics");
+
+    // Disabled ICMP overrides any stale metrics.
+    DnsBenchmarkSnapshot disabled_snapshot = snapshot;
+    disabled_snapshot.plan.icmp_enabled = false;
+    ping = dns_benchmark_ping_status(metrics, disabled_snapshot, false);
+    check(ping.kind == DnsBenchmarkPingStatusUi::Kind::Disabled && !ping.green &&
+              ping.status == L"Disabled" && ping.latest == L"N/A" && ping.average == L"N/A" &&
+              ping.jitter == L"N/A" && ping.loss == L"N/A",
+          "disabled ICMP must show Disabled with N/A metrics rather than stale or fake values");
+
+    // Not tested, testing and cancelled are distinct neutral states.
+    DnsBenchmarkSnapshot idle_snapshot = snapshot;
+    idle_snapshot.status = DnsBenchmarkStatus::Completed;
+    const DnsBenchmarkTargetMetrics untouched;
+    ping = dns_benchmark_ping_status(untouched, idle_snapshot, false);
+    check(ping.kind == DnsBenchmarkPingStatusUi::Kind::NotTested && !ping.green &&
+              ping.status == L"Not tested" && ping.latest == L"N/A" && ping.loss == L"N/A",
+          "untouched ICMP must show Not tested with N/A metrics");
+    ping = dns_benchmark_ping_status(untouched, snapshot, false);
+    check(ping.kind == DnsBenchmarkPingStatusUi::Kind::Testing && !ping.green &&
+              ping.status == L"Testing...",
+          "running ICMP with no replies yet must show Testing, not failure");
+    DnsBenchmarkTargetMetrics cancelled;
+    cancelled.icmp.cancelled = 2;
+    ping = dns_benchmark_ping_status(cancelled, snapshot, false);
+    check(ping.kind == DnsBenchmarkPingStatusUi::Kind::Cancelled && !ping.green &&
+              ping.status == L"Cancelled" && ping.latest == L"N/A" && ping.loss == L"N/A",
+          "cancelled ICMP must be neutral Cancelled without fabricated metrics");
+    ping = dns_benchmark_ping_status(untouched, idle_snapshot, true);
+    check(ping.kind == DnsBenchmarkPingStatusUi::Kind::Cancelled && !ping.green,
+          "stopping a benchmark must mark untouched Ping rows Cancelled, not No reply");
+
+    // IPv4 and IPv6 servers keep independent results and Ping rows.
+    DnsBenchmarkSnapshot dual;
+    dual.status = DnsBenchmarkStatus::Completed;
+    dual.plan.icmp_enabled = true;
+    DnsBenchmarkTargetMetrics ipv4;
+    ipv4.target = DnsBenchmarkTarget{"1.1.1.1", DnsProtocol::Ipv4, "Cloudflare"};
+    ipv4.completed = true;
+    ipv4.icmp.sent = 5;
+    ipv4.icmp.received = 5;
+    ipv4.icmp.lost = 0;
+    ipv4.icmp.loss_percent = 0.0;
+    ipv4.icmp.latest_rtt_ms = 10.0;
+    ipv4.icmp.average_rtt_ms = 11.0;
+    ipv4.icmp.jitter_ms = 0.5;
+    DnsBenchmarkTargetMetrics ipv6;
+    ipv6.target = DnsBenchmarkTarget{"2606:4700:4700::1111", DnsProtocol::Ipv6, "Cloudflare IPv6"};
+    ipv6.completed = true;
+    ipv6.icmp.sent = 5;
+    ipv6.icmp.received = 4;
+    ipv6.icmp.lost = 1;
+    ipv6.icmp.loss_percent = 20.0;
+    ipv6.icmp.latest_rtt_ms = 22.5;
+    ipv6.icmp.average_rtt_ms = 20.0;
+    ipv6.icmp.jitter_ms = 1.2;
+    dual.targets = {ipv4, ipv6};
+    const DnsBenchmarkPingStatusUi ping4 = dns_benchmark_ping_status(dual.targets[0], dual, false);
+    const DnsBenchmarkPingStatusUi ping6 = dns_benchmark_ping_status(dual.targets[1], dual, false);
+    check(dual.targets[0].target.protocol == DnsProtocol::Ipv4 &&
+              dual.targets[1].target.protocol == DnsProtocol::Ipv6 &&
+              dual.targets[0].target.server_address == "1.1.1.1" &&
+              dual.targets[1].target.server_address == "2606:4700:4700::1111" &&
+              ping4.green && ping6.green && ping4.latest == L"10.0 ms" &&
+              ping6.latest == L"22.5 ms" && ping4.loss == L"0.0%" && ping6.loss == L"20.0%" &&
+              ping6.status == L"Reachable (4/5 replies)",
+          "IPv4 and IPv6 targets must keep separate addresses, protocols and Ping results");
 }
 
 }  // namespace
@@ -1935,9 +2372,11 @@ void run_dns_catalog_tests() {
     test_builtin_override_persistence();
     test_persistence();
     test_address_warnings_for_custom_entries();
-    test_benchmark_ui_duration_and_concurrency_helpers();
+    test_benchmark_ui_count_and_concurrency_helpers();
     test_benchmark_ui_literal_target_helpers();
     test_benchmark_ui_summary_and_protocol_text();
+    test_benchmark_ui_query_name_and_detailed_metrics_text();
+    test_benchmark_ui_simplified_ping_presentation();
 }
 }  // namespace mnm
 

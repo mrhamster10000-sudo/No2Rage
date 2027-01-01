@@ -13,9 +13,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <random>
 #include <system_error>
@@ -188,8 +190,116 @@ std::string icmp_status_error(DWORD status) {
         return "ICMP packet too big.";
     case IP_TTL_EXPIRED_TRANSIT:
         return "ICMP TTL expired in transit.";
+    case IP_TTL_EXPIRED_REASSEM:
+        return "ICMP TTL expired during reassembly.";
+    case IP_BAD_ROUTE:
+        return "ICMP bad route.";
+    case IP_BAD_DESTINATION:
+        return "ICMP destination unreachable.";
+    case IP_NO_RESOURCES:
+        return "ICMP insufficient network resources.";
+    case IP_BAD_REQ:
+        return "ICMP malformed echo request.";
+    case IP_PARAM_PROBLEM:
+        return "ICMP parameter problem.";
+    case IP_BAD_OPTION:
+        return "ICMP bad option.";
+    case IP_HW_ERROR:
+        return "ICMP hardware error.";
+    case IP_SOURCE_QUENCH:
+        return "ICMP source quench.";
+    case IP_OPTION_TOO_BIG:
+        return "ICMP option too big.";
     default:
         return "ICMP echo failed with status " + std::to_string(status) + ".";
+    }
+}
+
+bool icmp_status_is_unreachable(DWORD status) {
+    return status == IP_DEST_NET_UNREACHABLE || status == IP_DEST_HOST_UNREACHABLE ||
+           status == IP_DEST_PROT_UNREACHABLE || status == IP_DEST_PORT_UNREACHABLE ||
+           status == IP_BAD_ROUTE || status == IP_BAD_DESTINATION;
+}
+
+bool icmp_error_is_unsupported(DWORD code) {
+    return code == ERROR_NOT_SUPPORTED || code == ERROR_INVALID_FUNCTION ||
+           code == ERROR_CALL_NOT_IMPLEMENTED || code == ERROR_PROC_NOT_FOUND;
+}
+
+// Opening a non-elevated ICMP handle failed: nothing was transmitted, so this
+// must never be reported as packet loss.
+void assign_icmp_open_failure(IcmpEchoResult& result, DWORD code, const char* api_name) {
+    result.transmitted = false;
+    const std::string detail = "Windows error " + std::to_string(code);
+    if (code == ERROR_ACCESS_DENIED) {
+        result.status = IcmpEchoStatus::AccessDenied;
+        result.error = "ICMP echo is blocked by policy (" + detail +
+                       "); direct DNS is unaffected.";
+    } else if (icmp_error_is_unsupported(code)) {
+        result.status = IcmpEchoStatus::Unsupported;
+        result.error = std::string(api_name) + " is unavailable on this system (" + detail +
+                       "); direct DNS is unaffected.";
+    } else {
+        result.status = IcmpEchoStatus::Error;
+        result.error = std::string("Could not open a non-elevated ICMP handle (") + detail +
+                       "); direct DNS is unaffected.";
+    }
+}
+
+// IcmpSendEcho/Icmp6SendEcho2 returned zero. GetLastError() then describes a
+// timeout (the probe was sent), a local routing/access failure (nothing left
+// the host), or an IP_STATUS returned without a reply body.
+void assign_icmp_send_failure(IcmpEchoResult& result, DWORD code) {
+    if (code == IP_REQ_TIMED_OUT) {
+        result.status = IcmpEchoStatus::Timeout;
+        result.transmitted = true;
+        result.error = "ICMP echo timed out.";
+    } else if (code == ERROR_ACCESS_DENIED) {
+        result.status = IcmpEchoStatus::AccessDenied;
+        result.transmitted = false;
+        result.error = "ICMP echo is blocked by policy (Windows error 5); direct DNS is unaffected.";
+    } else if (code == ERROR_NETWORK_UNREACHABLE) {
+        result.status = IcmpEchoStatus::NetworkUnreachable;
+        result.transmitted = false;
+        result.error =
+            "ICMP echo was not sent: the destination network is unreachable (Windows error 10051).";
+    } else if (code == ERROR_HOST_UNREACHABLE) {
+        result.status = IcmpEchoStatus::NetworkUnreachable;
+        result.transmitted = false;
+        result.error =
+            "ICMP echo was not sent: the destination host is unreachable (Windows error 10065).";
+    } else if (icmp_error_is_unsupported(code)) {
+        result.status = IcmpEchoStatus::Unsupported;
+        result.transmitted = false;
+        result.error = "ICMP echo is unavailable on this system (Windows error " +
+                       std::to_string(code) + "); direct DNS is unaffected.";
+    } else if (code > IP_STATUS_BASE && code <= IP_GENERAL_FAILURE) {
+        // An ICMP error status surfaced by the API after the probe was sent.
+        result.status = icmp_status_is_unreachable(code) ? IcmpEchoStatus::NetworkUnreachable
+                                                         : IcmpEchoStatus::Error;
+        result.transmitted = true;
+        result.error = icmp_status_error(code);
+    } else {
+        result.status = IcmpEchoStatus::Error;
+        result.transmitted = false;
+        result.error = "ICMP echo was not sent (Windows error " + std::to_string(code) +
+                       "); direct DNS is unaffected.";
+    }
+}
+
+// A reply record was returned. Any status other than IP_SUCCESS (timeout,
+// unreachable, TTL expired, ...) means the probe was sent and is lost.
+void assign_icmp_reply_failure(IcmpEchoResult& result, DWORD status) {
+    result.transmitted = true;
+    if (status == IP_REQ_TIMED_OUT) {
+        result.status = IcmpEchoStatus::Timeout;
+        result.error = "ICMP echo timed out.";
+    } else if (icmp_status_is_unreachable(status)) {
+        result.status = IcmpEchoStatus::NetworkUnreachable;
+        result.error = icmp_status_error(status);
+    } else {
+        result.status = IcmpEchoStatus::Error;
+        result.error = icmp_status_error(status);
     }
 }
 }  // namespace
@@ -239,7 +349,8 @@ bool build_dns_query_packet(std::string_view query_name, DnsProtocol protocol, s
 
 DnsResponseCheck validate_dns_response_packet(const std::vector<std::uint8_t>& packet,
                                               std::uint16_t expected_id,
-                                              std::string_view query_name, DnsProtocol protocol) {
+                                              std::string_view query_name, DnsProtocol protocol,
+                                              bool tcp_transport) {
     DnsResponseCheck result;
     if (packet.size() < 12) {
         result.error = "DNS response is shorter than the 12-byte header.";
@@ -262,11 +373,24 @@ DnsResponseCheck validate_dns_response_packet(const std::vector<std::uint8_t>& p
     result.rcode = rcode;
     if (rcode != 0) {
         result.status = DnsPacketStatus::ResponseError;
+        switch (rcode) {
+        case 2: result.response_class = DnsResponseClass::ServFail; break;
+        case 3: result.response_class = DnsResponseClass::NxDomain; break;
+        case 5: result.response_class = DnsResponseClass::Refused; break;
+        default: result.response_class = DnsResponseClass::OtherRcode; break;
+        }
         result.error = response_code_error(rcode);
         return result;
     }
     if ((flags & dns_flags_response_truncated) != 0) {
-        result.error = "DNS response is truncated; TCP fallback is not available.";
+        result.truncated = true;
+        if (!tcp_transport) {
+            result.status = DnsPacketStatus::Truncated;
+            result.response_class = DnsResponseClass::Truncated;
+            result.error = "DNS response is truncated; TCP fallback is not available.";
+            return result;
+        }
+        result.error = "DNS TCP response is unexpectedly truncated.";
         return result;
     }
     if (read_u16(packet, 4) != 1) {
@@ -294,7 +418,43 @@ DnsResponseCheck validate_dns_response_packet(const std::vector<std::uint8_t>& p
         result.error = "DNS response question name does not match the query.";
         return result;
     }
-    result.status = DnsPacketStatus::Valid;
+
+    const std::uint16_t answer_count = read_u16(packet, 6);
+    result.answer_count = answer_count;
+    offset += 4;
+    bool matching_answer = false;
+    for (std::uint16_t index = 0; index < answer_count; ++index) {
+        std::string owner;
+        if (!decode_dns_name(packet, offset, owner) || offset + 10 > packet.size()) {
+            result.error = "DNS response contains a malformed answer record.";
+            return result;
+        }
+        const std::uint16_t type = read_u16(packet, offset);
+        const std::uint16_t record_class = read_u16(packet, offset + 2);
+        const std::uint16_t rdlength = read_u16(packet, offset + 8);
+        offset += 10;
+        if (offset + rdlength > packet.size()) {
+            result.error = "DNS response answer data is truncated.";
+            return result;
+        }
+        if (type == expected_type && record_class == dns_class_in) {
+            const std::size_t required = expected_type == dns_type_aaaa ? 16 : 4;
+            if (rdlength != required) {
+                result.error = "DNS response contains a malformed address answer.";
+                return result;
+            }
+            matching_answer = true;
+        }
+        offset += rdlength;
+    }
+    if (matching_answer) {
+        result.status = DnsPacketStatus::Valid;
+        result.response_class = DnsResponseClass::Answer;
+        return result;
+    }
+    result.status = DnsPacketStatus::NoData;
+    result.response_class = DnsResponseClass::NoData;
+    result.error = "DNS server returned NOERROR without the requested answer (NODATA).";
     return result;
 }
 }  // namespace detail
@@ -566,6 +726,9 @@ DnsQueryResult WindowsDnsQueryClient::query(const DnsQueryRequest& request, std:
                 bytes, id, request.query_name, request.target.protocol);
             if (check.status == detail::DnsPacketStatus::IdMismatch) continue;
             result.rcode = check.rcode;
+            result.response_class = check.response_class;
+            result.answer_count = check.answer_count;
+            result.truncated = check.truncated;
             if (check.status == detail::DnsPacketStatus::Valid) {
                 result.status = DnsQueryStatus::Success;
                 result.response_time = std::chrono::steady_clock::now() - start;
@@ -585,6 +748,419 @@ DnsQueryResult WindowsDnsQueryClient::query(const DnsQueryRequest& request, std:
     } catch (...) {
         result.status = DnsQueryStatus::Error;
         result.error = "Direct DNS query failed with an unknown exception.";
+    }
+    return result;
+}
+
+struct WindowsTcpDnsQueryClient::Impl {
+    struct SocketState {
+        std::mutex mutex;
+        SOCKET socket = INVALID_SOCKET;
+        std::atomic<bool> cancelled{false};
+
+        void cancel() noexcept {
+            cancelled.store(true);
+            std::lock_guard lock(mutex);
+            if (socket != INVALID_SOCKET) {
+                const SOCKET current = socket;
+                socket = INVALID_SOCKET;
+                shutdown(current, SD_BOTH);
+                closesocket(current);
+            }
+        }
+
+        void close() noexcept {
+            std::lock_guard lock(mutex);
+            if (socket != INVALID_SOCKET) {
+                const SOCKET current = socket;
+                socket = INVALID_SOCKET;
+                closesocket(current);
+            }
+        }
+    };
+
+    struct WinsockRuntime {
+        WSADATA data{};
+        bool available = false;
+        WinsockRuntime() { available = WSAStartup(MAKEWORD(2, 2), &data) == 0; }
+        ~WinsockRuntime() {
+            if (available) WSACleanup();
+        }
+    } winsock;
+
+    explicit Impl(std::uint16_t value) : port(value) {}
+
+    std::uint16_t port = 53;
+    std::mutex registry_mutex;
+    std::vector<std::shared_ptr<SocketState>> pending;
+
+    void add(std::shared_ptr<SocketState> state) {
+        std::lock_guard lock(registry_mutex);
+        pending.push_back(std::move(state));
+    }
+
+    void remove(const std::shared_ptr<SocketState>& state) noexcept {
+        std::lock_guard lock(registry_mutex);
+        pending.erase(std::remove(pending.begin(), pending.end(), state), pending.end());
+    }
+
+    void cancel_all() noexcept {
+        // SocketState::cancel never takes registry_mutex, so cancellation can
+        // run from a stop callback without allocation or lock inversion.
+        std::lock_guard lock(registry_mutex);
+        for (const std::shared_ptr<SocketState>& state : pending) state->cancel();
+    }
+};
+
+WindowsTcpDnsQueryClient::WindowsTcpDnsQueryClient(std::uint16_t port)
+    : impl_(std::make_unique<Impl>(port)) {}
+
+WindowsTcpDnsQueryClient::~WindowsTcpDnsQueryClient() {
+    cancel_pending();
+}
+
+void WindowsTcpDnsQueryClient::cancel_pending() noexcept {
+    if (impl_) impl_->cancel_all();
+}
+
+DnsQueryResult WindowsTcpDnsQueryClient::query(const DnsQueryRequest& request,
+                                               std::stop_token stop) {
+    DnsQueryResult result;
+    if (stop.stop_requested()) {
+        result.status = DnsQueryStatus::Cancelled;
+        return result;
+    }
+    if (!impl_->winsock.available) {
+        result.status = DnsQueryStatus::Error;
+        result.error = "Winsock 2.2 is unavailable.";
+        return result;
+    }
+    if (request.timeout <= std::chrono::milliseconds{0}) {
+        result.status = DnsQueryStatus::Error;
+        result.error = "DNS query timeout must be positive.";
+        return result;
+    }
+    const auto timeout = std::min(request.timeout, dns_benchmark_max_query_timeout);
+    if (request.target.protocol != DnsProtocol::Ipv4 &&
+        request.target.protocol != DnsProtocol::Ipv6) {
+        result.status = DnsQueryStatus::Error;
+        result.error = "DNS server protocol must be IPv4 or IPv6.";
+        return result;
+    }
+
+    std::vector<std::uint8_t> packet;
+    std::string packet_error;
+    std::uint16_t id = 0;
+    try {
+        std::random_device random;
+        id = static_cast<std::uint16_t>(random());
+    } catch (const std::exception& error) {
+        result.status = DnsQueryStatus::Error;
+        result.error = std::string("Could not generate a DNS query ID: ") + error.what();
+        return result;
+    }
+    if (!detail::build_dns_query_packet(request.query_name, request.target.protocol, id,
+                                        packet, &packet_error)) {
+        result.status = DnsQueryStatus::Error;
+        result.error = std::move(packet_error);
+        return result;
+    }
+
+    sockaddr_storage destination{};
+    int destination_length = 0;
+    const int family = request.target.protocol == DnsProtocol::Ipv6 ? AF_INET6 : AF_INET;
+    if (family == AF_INET) {
+        auto& address = reinterpret_cast<sockaddr_in&>(destination);
+        address.sin_family = AF_INET;
+        address.sin_port = htons(impl_->port);
+        if (InetPtonA(AF_INET, request.target.server_address.c_str(), &address.sin_addr) != 1) {
+            result.status = DnsQueryStatus::Error;
+            result.error = "DNS server must be a valid IPv4 literal; system resolution was not used.";
+            return result;
+        }
+        destination_length = sizeof(sockaddr_in);
+    } else {
+        auto& address = reinterpret_cast<sockaddr_in6&>(destination);
+        address.sin6_family = AF_INET6;
+        address.sin6_port = htons(impl_->port);
+        if (InetPtonA(AF_INET6, request.target.server_address.c_str(), &address.sin6_addr) != 1) {
+            result.status = DnsQueryStatus::Error;
+            result.error = "DNS server must be a valid IPv6 literal; system resolution was not used.";
+            return result;
+        }
+        const auto* bytes = reinterpret_cast<const std::uint8_t*>(&address.sin6_addr);
+        if (bytes[0] == 0xfe && (bytes[1] & 0xc0u) == 0x80u) {
+            result.status = DnsQueryStatus::Error;
+            result.error = "IPv6 link-local DNS servers require a zone identifier, which is unsupported.";
+            return result;
+        }
+        destination_length = sizeof(sockaddr_in6);
+    }
+
+    auto state = std::make_shared<Impl::SocketState>();
+    try {
+        PendingRegistration registration(*impl_, state);
+        std::stop_callback cancellation(stop, [state] { state->cancel(); });
+
+        const SOCKET created = socket(family, SOCK_STREAM, IPPROTO_TCP);
+        if (created == INVALID_SOCKET) {
+            result.status = DnsQueryStatus::Error;
+            result.error = winsock_error("Could not create the direct DNS TCP socket", WSAGetLastError());
+            return result;
+        }
+        SOCKET socket_value = INVALID_SOCKET;
+        {
+            std::lock_guard lock(state->mutex);
+            if (state->cancelled.load()) {
+                closesocket(created);
+                result.status = DnsQueryStatus::Cancelled;
+                return result;
+            }
+            state->socket = created;
+            socket_value = created;
+        }
+        ActiveHandle close_socket(state);
+        u_long nonblocking = 1;
+        if (ioctlsocket(socket_value, FIONBIO, &nonblocking) == SOCKET_ERROR) {
+            const int code = WSAGetLastError();
+            if (stop.stop_requested() || state->cancelled.load()) {
+                result.status = DnsQueryStatus::Cancelled;
+            } else {
+                result.status = DnsQueryStatus::Error;
+                result.error = winsock_error("Could not bound the direct TCP DNS socket wait", code);
+            }
+            return result;
+        }
+
+        const auto start = std::chrono::steady_clock::now();
+        const auto deadline = start + timeout;
+        const auto is_cancelled = [&] {
+            return stop.stop_requested() || state->cancelled.load();
+        };
+        const auto wait_ready = [&](short events, const char* timeout_error,
+                                    const char* wait_action) -> bool {
+            for (;;) {
+                if (is_cancelled()) {
+                    result.status = DnsQueryStatus::Cancelled;
+                    return false;
+                }
+                const auto now = std::chrono::steady_clock::now();
+                if (now >= deadline) {
+                    result.status = DnsQueryStatus::Timeout;
+                    result.error = timeout_error;
+                    return false;
+                }
+                const auto remaining = rounded_remaining(deadline, now);
+                const int wait_ms = static_cast<int>(std::min<std::int64_t>(
+                    socket_poll_limit_ms, std::max<std::int64_t>(1, remaining.count())));
+                WSAPOLLFD descriptor{};
+                descriptor.fd = socket_value;
+                descriptor.events = events;
+                const int polled = WSAPoll(&descriptor, 1, wait_ms);
+                if (polled == SOCKET_ERROR) {
+                    const int code = WSAGetLastError();
+                    if (is_cancelled()) {
+                        result.status = DnsQueryStatus::Cancelled;
+                    } else {
+                        result.status = DnsQueryStatus::Error;
+                        result.error = winsock_error(wait_action, code);
+                    }
+                    return false;
+                }
+                if (polled == 0) continue;
+                if ((descriptor.revents & POLLNVAL) != 0) {
+                    if (is_cancelled()) {
+                        result.status = DnsQueryStatus::Cancelled;
+                    } else {
+                        result.status = DnsQueryStatus::Error;
+                        result.error = "Direct TCP DNS socket became invalid.";
+                    }
+                    return false;
+                }
+                if ((descriptor.revents & (events | POLLERR | POLLHUP)) != 0) return true;
+            }
+        };
+
+        const auto connect_failed = [&](int code) {
+            if (is_cancelled()) {
+                result.status = DnsQueryStatus::Cancelled;
+            } else if (code == WSAETIMEDOUT) {
+                result.status = DnsQueryStatus::Timeout;
+                result.error = "Direct TCP DNS connection timed out.";
+            } else {
+                result.status = DnsQueryStatus::Error;
+                result.error = winsock_error("Direct TCP DNS connection failed", code);
+            }
+        };
+
+        if (connect(socket_value, reinterpret_cast<const sockaddr*>(&destination),
+                    destination_length) == SOCKET_ERROR) {
+            const int code = WSAGetLastError();
+            if (code != WSAEWOULDBLOCK && code != WSAEINPROGRESS && code != WSAEINVAL) {
+                connect_failed(code);
+                return result;
+            }
+            bool connected = false;
+            for (;;) {
+                if (!wait_ready(POLLWRNORM, "Direct TCP DNS connection timed out.",
+                                "Direct TCP DNS connection wait failed")) {
+                    return result;
+                }
+                int socket_error = 0;
+                int socket_error_length = static_cast<int>(sizeof(socket_error));
+                if (getsockopt(socket_value, SOL_SOCKET, SO_ERROR,
+                               reinterpret_cast<char*>(&socket_error),
+                               &socket_error_length) == SOCKET_ERROR) {
+                    const int option_code = WSAGetLastError();
+                    if (is_cancelled()) {
+                        result.status = DnsQueryStatus::Cancelled;
+                    } else {
+                        result.status = DnsQueryStatus::Error;
+                        result.error = winsock_error("Direct TCP DNS connection check failed",
+                                                     option_code);
+                    }
+                    return result;
+                }
+                if (socket_error == 0) {
+                    connected = true;
+                    break;
+                }
+                connect_failed(socket_error);
+                return result;
+            }
+            if (!connected) {
+                result.status = DnsQueryStatus::Error;
+                result.error = "Direct TCP DNS connection did not complete.";
+                return result;
+            }
+        }
+
+        std::vector<std::uint8_t> framed;
+        framed.reserve(packet.size() + 2);
+        append_u16(framed, static_cast<std::uint16_t>(packet.size()));
+        framed.insert(framed.end(), packet.begin(), packet.end());
+        std::size_t sent_total = 0;
+        while (sent_total < framed.size()) {
+            if (is_cancelled()) {
+                result.status = DnsQueryStatus::Cancelled;
+                return result;
+            }
+            if (std::chrono::steady_clock::now() >= deadline) {
+                result.status = DnsQueryStatus::Timeout;
+                result.error = "Direct TCP DNS send timed out.";
+                return result;
+            }
+            const int sent = send(
+                socket_value, reinterpret_cast<const char*>(framed.data() + sent_total),
+                static_cast<int>(framed.size() - sent_total), 0);
+            if (sent == SOCKET_ERROR) {
+                const int code = WSAGetLastError();
+                if (code == WSAEWOULDBLOCK) {
+                    if (!wait_ready(POLLWRNORM, "Direct TCP DNS send timed out.",
+                                    "Direct TCP DNS send wait failed")) {
+                        return result;
+                    }
+                    continue;
+                }
+                if (is_cancelled()) {
+                    result.status = DnsQueryStatus::Cancelled;
+                } else {
+                    result.status = DnsQueryStatus::Error;
+                    result.error = winsock_error(
+                        "Could not send directly to the DNS server on TCP port 53", code);
+                }
+                return result;
+            }
+            if (sent <= 0) {
+                result.status = DnsQueryStatus::Error;
+                result.error = "Direct TCP DNS connection closed while sending.";
+                return result;
+            }
+            sent_total += static_cast<std::size_t>(sent);
+        }
+
+        const auto read_exact = [&](std::vector<std::uint8_t>& output, std::size_t count,
+                                    const char* timeout_error) -> bool {
+            output.assign(count, 0);
+            std::size_t total = 0;
+            while (total < count) {
+                if (is_cancelled()) {
+                    result.status = DnsQueryStatus::Cancelled;
+                    return false;
+                }
+                const std::size_t remaining = count - total;
+                const int chunk = static_cast<int>(std::min<std::size_t>(
+                    remaining, static_cast<std::size_t>(std::numeric_limits<int>::max())));
+                const int received = recv(socket_value,
+                                          reinterpret_cast<char*>(output.data() + total), chunk, 0);
+                if (received == SOCKET_ERROR) {
+                    const int code = WSAGetLastError();
+                    if (code == WSAEWOULDBLOCK) {
+                        if (!wait_ready(POLLRDNORM, timeout_error,
+                                        "Direct TCP DNS receive wait failed")) {
+                            return false;
+                        }
+                        continue;
+                    }
+                    if (is_cancelled()) {
+                        result.status = DnsQueryStatus::Cancelled;
+                    } else {
+                        result.status = DnsQueryStatus::Error;
+                        result.error = winsock_error("Direct TCP DNS receive failed", code);
+                    }
+                    return false;
+                }
+                if (received == 0) {
+                    result.status = DnsQueryStatus::Error;
+                    result.error =
+                        "Direct TCP DNS connection closed before a complete response.";
+                    return false;
+                }
+                total += static_cast<std::size_t>(received);
+            }
+            return true;
+        };
+
+        std::vector<std::uint8_t> prefix;
+        if (!read_exact(prefix, 2, "Direct TCP DNS query timed out.")) return result;
+        const std::uint16_t response_length = static_cast<std::uint16_t>(
+            (static_cast<std::uint16_t>(prefix[0]) << 8) | static_cast<std::uint16_t>(prefix[1]));
+        if (response_length == 0) {
+            result.status = DnsQueryStatus::Error;
+            result.error = "Direct TCP DNS response has a zero length.";
+            return result;
+        }
+        std::vector<std::uint8_t> bytes;
+        if (!read_exact(bytes, response_length, "Direct TCP DNS query timed out.")) return result;
+        const detail::DnsResponseCheck check = detail::validate_dns_response_packet(
+            bytes, id, request.query_name, request.target.protocol, true);
+        result.rcode = check.rcode;
+        result.response_class = check.response_class;
+        result.answer_count = check.answer_count;
+        result.truncated = check.truncated;
+        if (check.status == detail::DnsPacketStatus::Valid) {
+            result.status = DnsQueryStatus::Success;
+            result.response_time = std::chrono::steady_clock::now() - start;
+            return result;
+        }
+        result.status = DnsQueryStatus::Error;
+        if (check.status == detail::DnsPacketStatus::IdMismatch) {
+            result.response_class = DnsResponseClass::MalformedOrMismatch;
+            result.error = "DNS TCP response transaction ID does not match the query.";
+        } else {
+            result.error = check.error;
+        }
+        return result;
+    } catch (const std::exception& error) {
+        if (stop.stop_requested() || state->cancelled.load()) {
+            result.status = DnsQueryStatus::Cancelled;
+        } else {
+            result.status = DnsQueryStatus::Error;
+            result.error = std::string("Direct TCP DNS query failed: ") + error.what();
+        }
+    } catch (...) {
+        result.status = DnsQueryStatus::Error;
+        result.error = "Direct TCP DNS query failed with an unknown exception.";
     }
     return result;
 }
@@ -648,29 +1224,34 @@ void WindowsIcmpEchoClient::cancel_pending() noexcept {
 
 IcmpEchoResult WindowsIcmpEchoClient::echo(const IcmpEchoRequest& request, std::stop_token stop) {
     IcmpEchoResult result;
+    result.transmitted = false;
     if (stop.stop_requested()) {
         result.status = IcmpEchoStatus::Cancelled;
         return result;
     }
-    if (request.target.protocol == DnsProtocol::Ipv6) {
-        result.status = IcmpEchoStatus::Unsupported;
-        result.error = "Supplementary ICMP echo is unsupported for IPv6; direct DNS is unaffected.";
-        return result;
-    }
-    if (request.target.protocol != DnsProtocol::Ipv4) {
-        result.status = IcmpEchoStatus::Error;
-        result.error = "ICMP target protocol must be IPv4.";
+    const bool ipv6 = request.target.protocol == DnsProtocol::Ipv6;
+    if (request.target.protocol != DnsProtocol::Ipv4 && !ipv6) {
+        result.status = IcmpEchoStatus::NotSent;
+        result.error = "ICMP target protocol must be IPv4 or IPv6; no echo probe was sent.";
         return result;
     }
     if (request.timeout <= std::chrono::milliseconds{0}) {
-        result.status = IcmpEchoStatus::Error;
-        result.error = "ICMP echo timeout must be positive.";
+        result.status = IcmpEchoStatus::NotSent;
+        result.error = "ICMP echo timeout must be positive; no echo probe was sent.";
         return result;
     }
     const auto timeout = std::min(request.timeout, dns_benchmark_max_query_timeout);
-    IN_ADDR destination{};
-    if (InetPtonA(AF_INET, request.target.server_address.c_str(), &destination) != 1) {
-        result.status = IcmpEchoStatus::Error;
+    IN_ADDR destination4{};
+    IN6_ADDR destination6{};
+    if (ipv6) {
+        if (InetPtonA(AF_INET6, request.target.server_address.c_str(), &destination6) != 1) {
+            result.status = IcmpEchoStatus::NotSent;
+            result.error =
+                "ICMP target must be a valid IPv6 literal; system resolution was not used.";
+            return result;
+        }
+    } else if (InetPtonA(AF_INET, request.target.server_address.c_str(), &destination4) != 1) {
+        result.status = IcmpEchoStatus::NotSent;
         result.error = "ICMP target must be a valid IPv4 literal; system resolution was not used.";
         return result;
     }
@@ -680,15 +1261,10 @@ IcmpEchoResult WindowsIcmpEchoClient::echo(const IcmpEchoRequest& request, std::
         PendingRegistration registration(*impl_, state);
         std::stop_callback cancellation(stop, [state] { state->cancel(); });
 
-        const HANDLE opened = IcmpCreateFile();
+        const HANDLE opened = ipv6 ? Icmp6CreateFile() : IcmpCreateFile();
         if (opened == INVALID_HANDLE_VALUE) {
-            const DWORD code = GetLastError();
-            result.status = code == ERROR_ACCESS_DENIED ? IcmpEchoStatus::Unsupported
-                                                       : IcmpEchoStatus::Error;
-            result.error = code == ERROR_ACCESS_DENIED
-                               ? "ICMP echo is unavailable or blocked by policy; direct DNS is unaffected."
-                               : "Could not open a non-elevated ICMP handle (Windows error " +
-                                     std::to_string(code) + ").";
+            assign_icmp_open_failure(result, GetLastError(),
+                                     ipv6 ? "ICMPv6 echo" : "ICMP echo");
             return result;
         }
         HANDLE handle = INVALID_HANDLE_VALUE;
@@ -705,57 +1281,76 @@ IcmpEchoResult WindowsIcmpEchoClient::echo(const IcmpEchoRequest& request, std::
         ActiveHandle close_handle(state);
 
         const char payload[] = "mnm-dns-benchmark";
-        struct ReplyBuffer {
-            ICMP_ECHO_REPLY header;
-            unsigned char extra[32];
-        } reply{};
         const auto start = std::chrono::steady_clock::now();
-        const DWORD replies = IcmpSendEcho(handle, destination.S_un.S_addr,
-                                           const_cast<char*>(payload),
-                                           static_cast<WORD>(sizeof(payload)), nullptr, &reply,
-                                           static_cast<DWORD>(sizeof(reply)),
-                                           static_cast<DWORD>(timeout.count()));
-        if (replies == 0) {
-            const DWORD code = GetLastError();
-            if (stop.stop_requested() || state->cancelled) {
-                result.status = IcmpEchoStatus::Cancelled;
-            } else if (code == IP_REQ_TIMED_OUT) {
-                result.status = IcmpEchoStatus::Timeout;
-                result.error = "ICMP echo timed out.";
-            } else if (code == ERROR_ACCESS_DENIED) {
-                result.status = IcmpEchoStatus::Unsupported;
-                result.error = "ICMP echo is blocked by policy; direct DNS is unaffected.";
+        DWORD replies = 0;
+        DWORD send_error = ERROR_SUCCESS;
+        DWORD reply_status = IP_SUCCESS;
+        if (ipv6) {
+            // ICMPV6_ECHO_REPLY plus room for the echoed payload and ICMPv6
+            // error data. An unspecified source lets the routing table choose.
+            struct ReplyBuffer6 {
+                ICMPV6_ECHO_REPLY header;
+                unsigned char extra[64];
+            } reply{};
+            sockaddr_in6 source{};
+            source.sin6_family = AF_INET6;
+            sockaddr_in6 destination{};
+            destination.sin6_family = AF_INET6;
+            destination.sin6_addr = destination6;
+            replies = Icmp6SendEcho2(handle, nullptr, nullptr, nullptr, &source, &destination,
+                                     const_cast<char*>(payload),
+                                     static_cast<WORD>(sizeof(payload)), nullptr, &reply,
+                                     static_cast<DWORD>(sizeof(reply)),
+                                     static_cast<DWORD>(timeout.count()));
+            if (replies == 0) {
+                send_error = GetLastError();
             } else {
-                result.status = IcmpEchoStatus::Error;
-                result.error = "ICMP echo failed (Windows error " + std::to_string(code) + ").";
+                reply_status = reply.header.Status;
             }
-            return result;
+        } else {
+            struct ReplyBuffer4 {
+                ICMP_ECHO_REPLY header;
+                unsigned char extra[64];
+            } reply{};
+            replies = IcmpSendEcho(handle, destination4.S_un.S_addr,
+                                   const_cast<char*>(payload),
+                                   static_cast<WORD>(sizeof(payload)), nullptr, &reply,
+                                   static_cast<DWORD>(sizeof(reply)),
+                                   static_cast<DWORD>(timeout.count()));
+            if (replies == 0) {
+                send_error = GetLastError();
+            } else {
+                reply_status = reply.header.Status;
+            }
         }
         if (stop.stop_requested() || state->cancelled) {
             result.status = IcmpEchoStatus::Cancelled;
             return result;
         }
-        if (reply.header.Status != IP_SUCCESS) {
-            result.status = reply.header.Status == IP_REQ_TIMED_OUT ? IcmpEchoStatus::Timeout
-                                                                    : IcmpEchoStatus::Error;
-            result.error = reply.header.Status == IP_REQ_TIMED_OUT ? "ICMP echo timed out."
-                                                                   : icmp_status_error(reply.header.Status);
+        if (replies == 0) {
+            assign_icmp_send_failure(result, send_error);
+            return result;
+        }
+        if (reply_status != IP_SUCCESS) {
+            assign_icmp_reply_failure(result, reply_status);
             return result;
         }
         result.status = IcmpEchoStatus::Success;
+        result.transmitted = true;
         result.rtt = std::chrono::steady_clock::now() - start;
         return result;
     } catch (const std::exception& error) {
         if (stop.stop_requested() || state->cancelled) {
             result.status = IcmpEchoStatus::Cancelled;
         } else {
-            result.status = IcmpEchoStatus::Error;
-            result.error = std::string("ICMP echo failed: ") + error.what();
+            result.status = IcmpEchoStatus::NotSent;
+            result.error = std::string("ICMP echo failed before transmit: ") + error.what();
         }
     } catch (...) {
-        result.status = IcmpEchoStatus::Error;
-        result.error = "ICMP echo failed with an unknown exception.";
+        result.status = IcmpEchoStatus::NotSent;
+        result.error = "ICMP echo failed before transmit with an unknown exception.";
     }
+    result.transmitted = false;
     return result;
 }
 }  // namespace mnm

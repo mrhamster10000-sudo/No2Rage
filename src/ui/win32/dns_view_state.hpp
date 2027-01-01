@@ -2,6 +2,7 @@
 
 #include "mnm/app/dns_benchmark.hpp"
 #include "mnm/app/dns_catalog.hpp"
+#include "mnm/app/dns_manager.hpp"
 #include "mnm/app/dns_types.hpp"
 
 #include <algorithm>
@@ -69,6 +70,7 @@ struct DnsConfirmationUi {
     bool restore = false;
     std::string adapter_guid;
     std::wstring adapter_name;
+    std::wstring provider;
     std::wstring protocols;
     std::wstring new_servers;
     std::wstring previous_servers;
@@ -90,7 +92,6 @@ struct DnsFormUi {
 
 inline constexpr std::size_t dns_benchmark_max_visible_results = 6;
 
-enum class DnsBenchmarkDurationPreset { FiveSeconds, TenSeconds, Custom };
 enum class DnsBenchmarkScope { All, Selected, Individual };
 
 struct DnsBenchmarkTargetCollectionUi {
@@ -104,31 +105,51 @@ struct DnsBenchmarkTargetCollectionUi {
 struct DnsBenchmarkComparisonUi {
     std::size_t completed_targets = 0;
     std::size_t total_targets = 0;
+    // Existing dns_* fields aggregate UDP/53 only. TCP/53 has separate fields
+    // and is never mixed into the UDP statistics.
     std::size_t dns_successful_queries = 0;
     std::size_t dns_failed_queries = 0;
+    std::size_t dns_unsupported_queries = 0;
     std::optional<double> best_dns_response_ms;
     std::optional<double> average_dns_response_ms;
     double dns_failure_percent = 0.0;
     std::wstring best_target_label;
+    std::size_t tcp_successful_queries = 0;
+    std::size_t tcp_failed_queries = 0;
+    std::size_t tcp_unsupported_queries = 0;
+    std::optional<double> best_tcp_response_ms;
+    std::optional<double> average_tcp_response_ms;
+    double tcp_failure_percent = 0.0;
+    std::wstring best_tcp_target_label;
 };
 
 // Presentation state is a value snapshot. The owning AppWindow is the only
 // writer; background benchmark workers only post a wake-up message.
 struct DnsBenchmarkUiState {
     bool open = false;
+    // Advanced Diagnostics (raw DNS/transport details and technical controls)
+    // is optional and collapsed by default.
+    bool advanced_open = false;
     bool running = false;
     bool stopping = false;
     bool has_snapshot = false;
     bool catalog_available = false;
     bool selected_target_available = false;
     bool has_individual_selection = false;
-    bool custom_duration_focus = false;
     bool result_scrollbar_dragging = false;
     float result_scrollbar_drag_offset = 0.0f;
-    DnsBenchmarkDurationPreset duration_preset = DnsBenchmarkDurationPreset::TenSeconds;
-    std::wstring custom_duration_text = L"10000";
+    // Per-server request counts. Every selected target receives this many DNS
+    // queries for each enabled DNS transport and this many ICMP echo probes.
+    std::size_t dns_queries_per_server = dns_benchmark_default_queries_per_server;
+    std::size_t icmp_probes_per_server = dns_benchmark_default_icmp_probes_per_server;
     std::size_t concurrency = dns_benchmark_default_concurrency;
+    bool udp_enabled = true;
+    bool tcp_enabled = false;
     bool icmp_enabled = true;
+    // ASCII DNS hostname sent in A/AAAA questions. Blank input resolves to the
+    // existing example.com default; malformed input is rejected before start.
+    std::wstring query_name = L"example.com";
+    bool query_focus = false;
     std::wstring individual_label;
     std::vector<DnsBenchmarkTarget> individual_targets;
     DnsBenchmarkScope scope = DnsBenchmarkScope::All;
@@ -139,60 +160,30 @@ struct DnsBenchmarkUiState {
     std::size_t result_scroll = 0;
 };
 
-[[nodiscard]] inline bool dns_benchmark_parse_custom_duration(
-    std::wstring_view text, std::chrono::milliseconds& out, std::wstring* error = nullptr) {
-    out = std::chrono::milliseconds{0};
-    const auto fail = [&](const wchar_t* message) {
-        if (error) *error = message;
-        return false;
-    };
-    if (text.empty() || text.size() > 6) {
-        return fail(L"Custom duration must be a whole number from 2000 to 60000 ms.");
-    }
-    std::uint64_t value = 0;
-    for (const wchar_t character : text) {
-        if (character < L'0' || character > L'9') {
-            return fail(L"Custom duration must be a whole number from 2000 to 60000 ms.");
-        }
-        value = value * 10 + static_cast<std::uint64_t>(character - L'0');
-        if (value > static_cast<std::uint64_t>(dns_benchmark_max_duration.count())) {
-            return fail(L"Custom duration must be between 2000 and 60000 ms.");
-        }
-    }
-    if (value < static_cast<std::uint64_t>(dns_benchmark_min_duration.count())) {
-        return fail(L"Custom duration must be at least 2000 ms.");
-    }
-    out = std::chrono::milliseconds{static_cast<long long>(value)};
-    if (error) error->clear();
-    return true;
-}
-
-[[nodiscard]] inline bool dns_benchmark_duration_ms(
-    DnsBenchmarkDurationPreset preset, std::wstring_view custom_text,
-    std::chrono::milliseconds& out, std::wstring* error = nullptr) {
-    switch (preset) {
-    case DnsBenchmarkDurationPreset::FiveSeconds:
-        out = std::chrono::milliseconds{5000};
-        break;
-    case DnsBenchmarkDurationPreset::TenSeconds:
-        out = std::chrono::milliseconds{10000};
-        break;
-    case DnsBenchmarkDurationPreset::Custom:
-        return dns_benchmark_parse_custom_duration(custom_text, out, error);
-    default:
-        out = std::chrono::milliseconds{0};
-        if (error) *error = L"Choose a benchmark duration.";
-        return false;
-    }
-    if (error) error->clear();
-    return true;
-}
-
 [[nodiscard]] inline std::size_t dns_benchmark_step_concurrency(std::size_t current,
                                                                bool increase) noexcept {
     current = std::clamp(current, dns_benchmark_min_concurrency, dns_benchmark_max_concurrency);
     if (increase) return std::min(current + 1, dns_benchmark_max_concurrency);
     return current > dns_benchmark_min_concurrency ? current - 1 : dns_benchmark_min_concurrency;
+}
+
+[[nodiscard]] inline std::size_t dns_benchmark_step_queries(std::size_t current,
+                                                            bool increase) noexcept {
+    current = std::clamp(current, dns_benchmark_min_queries_per_server,
+                         dns_benchmark_max_queries_per_server);
+    if (increase) return std::min(current + 1, dns_benchmark_max_queries_per_server);
+    return current > dns_benchmark_min_queries_per_server ? current - 1
+                                                          : dns_benchmark_min_queries_per_server;
+}
+
+[[nodiscard]] inline std::size_t dns_benchmark_step_icmp_probes(std::size_t current,
+                                                                bool increase) noexcept {
+    current = std::clamp(current, dns_benchmark_min_icmp_probes_per_server,
+                         dns_benchmark_max_icmp_probes_per_server);
+    if (increase) return std::min(current + 1, dns_benchmark_max_icmp_probes_per_server);
+    return current > dns_benchmark_min_icmp_probes_per_server
+               ? current - 1
+               : dns_benchmark_min_icmp_probes_per_server;
 }
 
 inline void dns_benchmark_append_literal_address(
@@ -255,6 +246,19 @@ inline void dns_benchmark_append_literal_address(
     return result;
 }
 
+[[nodiscard]] inline std::optional<std::string> dns_benchmark_query_name_from_text(
+    std::wstring_view text) {
+    if (text.empty()) return std::string("example.com");
+    std::string ascii;
+    ascii.reserve(text.size());
+    for (const wchar_t character : text) {
+        if (character < 0x20 || character > 0x7e) return std::nullopt;
+        ascii.push_back(static_cast<char>(character));
+    }
+    if (!is_valid_dns_query_name(ascii)) return std::nullopt;
+    return ascii;
+}
+
 [[nodiscard]] inline DnsBenchmarkTargetCollectionUi dns_benchmark_row_targets(
     const DnsCatalogRowUi& row) {
     DnsBenchmarkTargetCollectionUi collection;
@@ -273,45 +277,69 @@ inline void dns_benchmark_append_literal_address(
     summary.total_targets = snapshot.targets.size();
     long double response_total = 0.0L;
     std::uint64_t response_samples = 0;
+    long double tcp_response_total = 0.0L;
+    std::uint64_t tcp_response_samples = 0;
+    const auto target_label = [](const DnsBenchmarkTarget& target) {
+        std::wstring label(target.label.begin(), target.label.end());
+        if (label.empty()) label.assign(target.server_address.begin(), target.server_address.end());
+        return label;
+    };
+    const auto accumulate = [&](const DnsBenchmarkDnsMetrics& metrics, std::size_t& successful,
+                                std::size_t& failed, std::size_t& unsupported,
+                                std::optional<double>& best, std::wstring& best_label,
+                                long double& total, std::uint64_t& samples,
+                                const std::wstring& label) {
+        successful += static_cast<std::size_t>(metrics.successful_queries);
+        failed += static_cast<std::size_t>(metrics.failed_queries);
+        unsupported += static_cast<std::size_t>(metrics.unsupported_queries);
+        if (metrics.average_response_ms && metrics.successful_queries > 0 &&
+            std::isfinite(*metrics.average_response_ms) && *metrics.average_response_ms >= 0.0) {
+            const double average = *metrics.average_response_ms;
+            total += static_cast<long double>(average) *
+                     static_cast<long double>(metrics.successful_queries);
+            samples += metrics.successful_queries;
+            if (!best || average < *best) {
+                best = average;
+                best_label = label;
+            }
+        }
+    };
     for (const DnsBenchmarkTargetMetrics& target : snapshot.targets) {
         // Partial/cancelled targets are not comparative winners or failures.
         if (!target.completed || target.cancelled) continue;
         ++summary.completed_targets;
-        const DnsBenchmarkDnsMetrics& dns = target.dns;
-        summary.dns_successful_queries += static_cast<std::size_t>(dns.successful_queries);
-        summary.dns_failed_queries += static_cast<std::size_t>(dns.failed_queries);
-        if (dns.average_response_ms && dns.successful_queries > 0 &&
-            std::isfinite(*dns.average_response_ms) && *dns.average_response_ms >= 0.0) {
-            const double average = *dns.average_response_ms;
-            response_total += static_cast<long double>(average) *
-                              static_cast<long double>(dns.successful_queries);
-            response_samples += dns.successful_queries;
-            if (!summary.best_dns_response_ms || average < *summary.best_dns_response_ms) {
-                summary.best_dns_response_ms = average;
-                summary.best_target_label = std::wstring(target.target.label.begin(),
-                                                         target.target.label.end());
-                if (summary.best_target_label.empty()) {
-                    summary.best_target_label.assign(target.target.server_address.begin(),
-                                                     target.target.server_address.end());
-                }
-            }
-        }
+        const std::wstring label = target_label(target.target);
+        accumulate(target.dns, summary.dns_successful_queries, summary.dns_failed_queries,
+                   summary.dns_unsupported_queries, summary.best_dns_response_ms,
+                   summary.best_target_label, response_total, response_samples, label);
+        accumulate(target.tcp, summary.tcp_successful_queries, summary.tcp_failed_queries,
+                   summary.tcp_unsupported_queries, summary.best_tcp_response_ms,
+                   summary.best_tcp_target_label, tcp_response_total, tcp_response_samples, label);
     }
     if (response_samples > 0) {
         summary.average_dns_response_ms =
             static_cast<double>(response_total / static_cast<long double>(response_samples));
+    }
+    if (tcp_response_samples > 0) {
+        summary.average_tcp_response_ms =
+            static_cast<double>(tcp_response_total / static_cast<long double>(tcp_response_samples));
     }
     const std::size_t attempts = summary.dns_successful_queries + summary.dns_failed_queries;
     if (attempts > 0) {
         summary.dns_failure_percent = 100.0 * static_cast<double>(summary.dns_failed_queries) /
                                       static_cast<double>(attempts);
     }
+    const std::size_t tcp_attempts = summary.tcp_successful_queries + summary.tcp_failed_queries;
+    if (tcp_attempts > 0) {
+        summary.tcp_failure_percent = 100.0 * static_cast<double>(summary.tcp_failed_queries) /
+                                      static_cast<double>(tcp_attempts);
+    }
     return summary;
 }
 
 [[nodiscard]] inline std::wstring dns_benchmark_number(double value, int precision = 1) {
     // Negative values are the UI's no-sample sentinel, not negative latency.
-    if (!std::isfinite(value) || value < 0.0) return L"-";
+    if (!std::isfinite(value) || value < 0.0) return L"N/A";
     std::wostringstream output;
     output.imbue(std::locale::classic());
     output << std::fixed << std::setprecision(precision) << value;
@@ -321,45 +349,282 @@ inline void dns_benchmark_append_literal_address(
 [[nodiscard]] inline std::wstring dns_benchmark_latency_text(const std::optional<double>& value) {
     return value && std::isfinite(*value) && *value >= 0.0
                ? dns_benchmark_number(*value) + L" ms"
-               : std::wstring(L"-");
+               : std::wstring(L"N/A");
+}
+
+[[nodiscard]] inline std::wstring dns_benchmark_percent_text(bool available, double value) {
+    return available ? dns_benchmark_number(value) + L"%" : std::wstring(L"N/A");
+}
+
+[[nodiscard]] inline std::wstring dns_benchmark_transport_summary_text(
+    std::wstring_view transport, bool enabled, std::size_t successful, std::size_t failed,
+    std::size_t unsupported, double failure_percent) {
+    std::wstring text(transport);
+    if (!enabled) return text + L": Disabled";
+    if (successful + failed == 0) {
+        return text + (unsupported > 0 ? L": Unsupported" : L": Not tested");
+    }
+    text += L": success " + std::to_wstring(successful);
+    text += L" · failed " + std::to_wstring(failed);
+    text += L" · loss " + dns_benchmark_percent_text(true, failure_percent);
+    if (unsupported > 0) text += L" · unsupported " + std::to_wstring(unsupported);
+    return text;
 }
 
 [[nodiscard]] inline std::wstring dns_benchmark_dns_metrics_text(
-    const DnsBenchmarkDnsMetrics& metrics) {
-    std::wstring text = L"DNS: latest " + dns_benchmark_latency_text(metrics.latest_response_ms);
-    text += L" · average " + dns_benchmark_latency_text(metrics.average_response_ms);
+    const DnsBenchmarkDnsMetrics& metrics, std::wstring_view transport = L"UDP/53",
+    bool enabled = true) {
+    const std::wstring prefix(transport);
+    if (!enabled) {
+        return prefix + L": Disabled · no queries were sent";
+    }
+    const bool attempted = metrics.successful_queries + metrics.failed_queries +
+                               metrics.cancelled_queries >
+                           0;
+    if (!attempted) {
+        if (metrics.unsupported_queries > 0) {
+            return prefix + L": Unsupported · no queries were sent";
+        }
+        return prefix + L": Not tested · no queries were sent";
+    }
+    // The first/repeated split and its cache caveat come first so DirectWrite
+    // trimming on narrow layouts cannot hide what repeated samples measure.
+    std::wstring text = prefix + L": success " + std::to_wstring(metrics.successful_queries);
+    text += L" · first " + dns_benchmark_latency_text(metrics.first_response_ms);
+    if (metrics.subsequent_successful_queries > 0) {
+        text += L" · repeat avg " +
+                dns_benchmark_latency_text(metrics.subsequent_average_response_ms) +
+                L" · repeat median " +
+                dns_benchmark_latency_text(metrics.subsequent_median_response_ms) +
+                L" (potentially cache-affected)";
+    }
+    text += L" · timeout " + std::to_wstring(metrics.timeouts);
+    text += L" · errors " + std::to_wstring(metrics.errors);
+    text += L" · loss " +
+            dns_benchmark_percent_text(metrics.successful_queries + metrics.failed_queries > 0,
+                                       metrics.failure_percent);
+    const auto append_count = [&](std::uint64_t count, const wchar_t* label) {
+        if (count > 0) text += L" · " + std::wstring(label) + L" " + std::to_wstring(count);
+    };
+    append_count(metrics.nodata_responses, L"NODATA");
+    append_count(metrics.nxdomain_responses, L"NXDOMAIN");
+    append_count(metrics.servfail_responses, L"SERVFAIL");
+    append_count(metrics.refused_responses, L"REFUSED");
+    append_count(metrics.truncated_responses, L"truncated");
+    append_count(metrics.other_rcode_responses, L"other-rcode");
+    append_count(metrics.malformed_responses, L"malformed");
+    append_count(metrics.transport_errors, L"transport");
+    text += L" · min " + dns_benchmark_latency_text(metrics.min_response_ms);
+    text += L" · avg " + dns_benchmark_latency_text(metrics.average_response_ms);
+    text += L" · max " + dns_benchmark_latency_text(metrics.max_response_ms);
     text += L" · jitter " + dns_benchmark_latency_text(metrics.jitter_ms);
-    text += L" · success " + std::to_wstring(metrics.successful_queries);
-    text += L" · failed " + std::to_wstring(metrics.failed_queries);
-    text += L" · failure " +
-            dns_benchmark_number(metrics.successful_queries + metrics.failed_queries > 0
-                                     ? metrics.failure_percent
-                                     : -1.0) +
-            L"%";
+    if (metrics.unsupported_queries > 0) {
+        text += L" · unsupported " + std::to_wstring(metrics.unsupported_queries);
+    }
+    if (metrics.cancelled_queries > 0) {
+        text += L" · cancelled " + std::to_wstring(metrics.cancelled_queries);
+    }
     return text;
 }
 
-[[nodiscard]] inline std::wstring dns_benchmark_icmp_metrics_text(
-    const DnsBenchmarkIcmpMetrics& metrics, DnsProtocol protocol, bool enabled) {
-    const bool unsupported = metrics.unsupported > 0 || protocol == DnsProtocol::Ipv6;
+[[nodiscard]] inline std::wstring dns_benchmark_request_progress_text(
+    const DnsBenchmarkSnapshot& snapshot) {
+    std::wstring text = L"requests " + std::to_wstring(snapshot.completed_requests) + L"/" +
+                        std::to_wstring(snapshot.expected_requests) + L" completed · " +
+                        std::to_wstring(snapshot.attempted_requests) + L" attempted";
+    const double elapsed_seconds =
+        static_cast<double>(std::max<std::int64_t>(0, snapshot.elapsed.count())) / 1000.0;
+    text += L" · " + dns_benchmark_number(elapsed_seconds) + L" s";
+    return text;
+}
+
+// True only when every planned request for this target reached a definitive
+// Unsupported outcome with no success, failure, sent probe or cancellation.
+[[nodiscard]] inline bool dns_benchmark_target_all_unsupported(
+    const DnsBenchmarkTargetMetrics& metrics, const DnsBenchmarkPlan& plan) noexcept {
+    bool any_expected = false;
+    if (plan.udp_enabled) {
+        any_expected = true;
+        if (metrics.dns.unsupported_queries != plan.dns_queries_per_server) return false;
+        if (metrics.dns.successful_queries != 0 || metrics.dns.failed_queries != 0 ||
+            metrics.dns.cancelled_queries != 0) {
+            return false;
+        }
+    }
+    if (plan.tcp_enabled) {
+        any_expected = true;
+        if (metrics.tcp.unsupported_queries != plan.dns_queries_per_server) return false;
+        if (metrics.tcp.successful_queries != 0 || metrics.tcp.failed_queries != 0 ||
+            metrics.tcp.cancelled_queries != 0) {
+            return false;
+        }
+    }
+    if (plan.icmp_enabled) {
+        any_expected = true;
+        if (metrics.icmp.unsupported != plan.icmp_probes_per_server) return false;
+        if (metrics.icmp.sent != 0 || metrics.icmp.received != 0 || metrics.icmp.lost != 0 ||
+            metrics.icmp.access_denied != 0 || metrics.icmp.not_sent != 0 ||
+            metrics.icmp.cancelled != 0) {
+            return false;
+        }
+    }
+    return any_expected;
+}
+
+struct DnsBenchmarkTargetStatusUi {
+    enum class Kind { Completed, Unsupported, Cancelled, NotTested, Running, Failed };
     std::wstring text;
-    if (unsupported && (metrics.sent == 0 || protocol == DnsProtocol::Ipv6)) {
-        text = protocol == DnsProtocol::Ipv6 ? L"ICMP: Unsupported (IPv6 echo unavailable)"
-                                             : L"ICMP: Unsupported";
-    } else if (!enabled) {
-        return L"ICMP: Disabled · no echo packets were sent · DNS results are independent";
+    Kind kind = Kind::NotTested;
+};
+
+[[nodiscard]] inline DnsBenchmarkTargetStatusUi dns_benchmark_target_status(
+    const DnsBenchmarkTargetMetrics& metrics, const DnsBenchmarkSnapshot& snapshot,
+    bool stopping) {
+    const std::wstring counts =
+        std::to_wstring(metrics.completed_requests) + L"/" +
+        std::to_wstring(metrics.expected_requests);
+    if (stopping) return {L"Cancelling", DnsBenchmarkTargetStatusUi::Kind::Cancelled};
+    if (metrics.cancelled && !metrics.completed) {
+        return {L"Cancelled · " + counts, DnsBenchmarkTargetStatusUi::Kind::Cancelled};
+    }
+    if (metrics.completed && metrics.cancelled) {
+        return {L"Completed · cancelled sample", DnsBenchmarkTargetStatusUi::Kind::Completed};
+    }
+    if (metrics.completed) {
+        if (dns_benchmark_target_all_unsupported(metrics, snapshot.plan)) {
+            return {L"Unsupported", DnsBenchmarkTargetStatusUi::Kind::Unsupported};
+        }
+        return {L"Completed", DnsBenchmarkTargetStatusUi::Kind::Completed};
+    }
+    switch (snapshot.status) {
+    case DnsBenchmarkStatus::Running:
+        return {L"Testing " + counts, DnsBenchmarkTargetStatusUi::Kind::Running};
+    case DnsBenchmarkStatus::Failed:
+        if (metrics.attempted_requests > 0) {
+            return {L"Incomplete · " + counts, DnsBenchmarkTargetStatusUi::Kind::Failed};
+        }
+        break;
+    case DnsBenchmarkStatus::Completed:
+    case DnsBenchmarkStatus::Cancelled:
+    case DnsBenchmarkStatus::Idle:
+        break;
+    }
+    return {L"Not tested", DnsBenchmarkTargetStatusUi::Kind::NotTested};
+}
+
+[[nodiscard]] inline std::wstring dns_benchmark_icmp_metrics_text(
+    const DnsBenchmarkIcmpMetrics& metrics, bool enabled) {
+    if (!enabled) {
+        return L"ICMP: Disabled · no echo probes were sent · DNS results are independent";
+    }
+    const bool any_outcome = metrics.sent + metrics.received + metrics.lost +
+                                 metrics.access_denied + metrics.not_sent +
+                                 metrics.unsupported + metrics.cancelled >
+                             0;
+    std::wstring text;
+    if (metrics.sent == 0) {
+        if (metrics.unsupported > 0) {
+            text = L"ICMP: Unsupported";
+        } else if (metrics.access_denied > 0) {
+            text = L"ICMP: Access denied";
+        } else if (metrics.not_sent > 0) {
+            text = L"ICMP: Not sent";
+        } else if (metrics.cancelled > 0) {
+            text = L"ICMP: Cancelled";
+        } else {
+            text = L"ICMP: Not tested";
+        }
+    } else if (metrics.received == 0 && metrics.lost > 0) {
+        text = L"ICMP: No replies";
     } else {
         text = L"ICMP:";
     }
+    if (!any_outcome) return text + L" · no echo probes were sent";
     text += L" · sent " + std::to_wstring(metrics.sent);
     text += L" · received " + std::to_wstring(metrics.received);
     text += L" · lost " + std::to_wstring(metrics.lost);
-    text += L" · loss " + dns_benchmark_number(metrics.sent > 0 ? metrics.loss_percent : -1.0) + L"%";
+    if (metrics.lost > 0) {
+        text += L" (timeouts " + std::to_wstring(metrics.timeouts) + L" · unreachable " +
+                std::to_wstring(metrics.network_unreachable) + L" · errors " +
+                std::to_wstring(metrics.errors) + L")";
+    }
+    text += L" · loss " +
+            dns_benchmark_percent_text(metrics.sent > 0, metrics.loss_percent);
+    text += L" · min RTT " + dns_benchmark_latency_text(metrics.min_rtt_ms);
     text += L" · avg RTT " + dns_benchmark_latency_text(metrics.average_rtt_ms);
+    text += L" · max RTT " + dns_benchmark_latency_text(metrics.max_rtt_ms);
     text += L" · jitter " + dns_benchmark_latency_text(metrics.jitter_ms);
+    if (metrics.access_denied > 0) {
+        text += L" · access denied " + std::to_wstring(metrics.access_denied);
+    }
+    if (metrics.not_sent > 0) text += L" · not sent " + std::to_wstring(metrics.not_sent);
     if (metrics.unsupported > 0) text += L" · unsupported " + std::to_wstring(metrics.unsupported);
     if (metrics.cancelled > 0) text += L" · cancelled " + std::to_wstring(metrics.cancelled);
     return text;
+}
+
+// Simplified per-server Ping presentation. Only real successful ICMP echo
+// replies can produce the green reachable state; DNS query outcomes are
+// intentionally ignored here so a DNS failure can never make Ping red.
+struct DnsBenchmarkPingStatusUi {
+    enum class Kind { Disabled, NotTested, Testing, Reachable, NoReply, Unavailable, Cancelled };
+    Kind kind = Kind::NotTested;
+    std::wstring status;
+    std::wstring latest;
+    std::wstring average;
+    std::wstring jitter;
+    std::wstring loss;
+    bool green = false;
+};
+
+[[nodiscard]] inline DnsBenchmarkPingStatusUi dns_benchmark_ping_status(
+    const DnsBenchmarkTargetMetrics& metrics, const DnsBenchmarkSnapshot& snapshot,
+    bool stopping) {
+    const DnsBenchmarkIcmpMetrics& icmp = metrics.icmp;
+    DnsBenchmarkPingStatusUi ui;
+    ui.latest = dns_benchmark_latency_text(icmp.latest_rtt_ms);
+    ui.average = dns_benchmark_latency_text(icmp.average_rtt_ms);
+    ui.jitter = dns_benchmark_latency_text(icmp.jitter_ms);
+    ui.loss = icmp.sent > 0 ? dns_benchmark_percent_text(true, icmp.loss_percent)
+                            : std::wstring(L"N/A");
+    if (!snapshot.plan.icmp_enabled) {
+        ui.kind = DnsBenchmarkPingStatusUi::Kind::Disabled;
+        ui.status = L"Disabled";
+        ui.latest = ui.average = ui.jitter = ui.loss = L"N/A";
+        return ui;
+    }
+    if (icmp.sent > 0 && icmp.received > 0) {
+        ui.kind = DnsBenchmarkPingStatusUi::Kind::Reachable;
+        ui.green = true;
+        ui.status = icmp.lost > 0
+                        ? L"Reachable (" + std::to_wstring(icmp.received) + L"/" +
+                              std::to_wstring(icmp.sent) + L" replies)"
+                        : std::wstring(L"Reachable");
+        return ui;
+    }
+    if (icmp.sent > 0 && icmp.received == 0) {
+        ui.kind = DnsBenchmarkPingStatusUi::Kind::NoReply;
+        ui.status = L"No reply";
+        return ui;
+    }
+    if (icmp.unsupported > 0 || icmp.access_denied > 0 || icmp.not_sent > 0) {
+        ui.kind = DnsBenchmarkPingStatusUi::Kind::Unavailable;
+        ui.status = L"Unavailable";
+        return ui;
+    }
+    if (stopping || icmp.cancelled > 0 || metrics.cancelled) {
+        ui.kind = DnsBenchmarkPingStatusUi::Kind::Cancelled;
+        ui.status = L"Cancelled";
+        return ui;
+    }
+    if (snapshot.status == DnsBenchmarkStatus::Running) {
+        ui.kind = DnsBenchmarkPingStatusUi::Kind::Testing;
+        ui.status = L"Testing...";
+        return ui;
+    }
+    ui.kind = DnsBenchmarkPingStatusUi::Kind::NotTested;
+    ui.status = L"Not tested";
+    return ui;
 }
 
 struct DnsUiState {

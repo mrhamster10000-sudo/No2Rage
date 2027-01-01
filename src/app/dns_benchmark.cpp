@@ -25,17 +25,35 @@ std::string exception_text(const std::exception& error, std::string_view prefix)
     return std::string(prefix) + error.what();
 }
 
+std::uint64_t expected_requests_per_target(const DnsBenchmarkPlan& plan) {
+    std::uint64_t expected = 0;
+    if (plan.udp_enabled) expected += plan.dns_queries_per_server;
+    if (plan.tcp_enabled) expected += plan.dns_queries_per_server;
+    if (plan.icmp_enabled) expected += plan.icmp_probes_per_server;
+    return expected;
+}
+
+std::size_t total_rounds(const DnsBenchmarkPlan& plan) {
+    const std::size_t dns_rounds =
+        (plan.udp_enabled || plan.tcp_enabled) ? plan.dns_queries_per_server : 0;
+    const std::size_t icmp_rounds = plan.icmp_enabled ? plan.icmp_probes_per_server : 0;
+    return std::max(dns_rounds, icmp_rounds);
+}
+
 DnsBenchmarkSnapshot initial_snapshot(const DnsBenchmarkPlan& plan, DnsBenchmarkStatus status) {
     DnsBenchmarkSnapshot snapshot;
     snapshot.status = status;
     snapshot.plan = plan;
     snapshot.targets.reserve(plan.targets.size());
+    const std::uint64_t expected = expected_requests_per_target(plan);
     for (const DnsBenchmarkTarget& target : plan.targets) {
         DnsBenchmarkTargetMetrics metrics;
         metrics.target = target;
         if (metrics.target.label.empty()) metrics.target.label = metrics.target.server_address;
+        metrics.expected_requests = expected;
         snapshot.targets.push_back(std::move(metrics));
     }
+    snapshot.expected_requests = expected * static_cast<std::uint64_t>(plan.targets.size());
     return snapshot;
 }
 
@@ -65,15 +83,77 @@ struct SampleAccumulator {
     long double total = 0.0L;
     long double jitter_total = 0.0L;
     std::uint64_t jitter_samples = 0;
+    long double subsequent_total = 0.0L;
+    std::vector<double> subsequent_values;
 };
+
+std::optional<double> median_of(const std::vector<double>& values) {
+    if (values.empty()) return std::nullopt;
+    std::vector<double> sorted = values;
+    std::sort(sorted.begin(), sorted.end());
+    const std::size_t middle = sorted.size() / 2;
+    if (sorted.size() % 2 != 0) return sorted[middle];
+    return (sorted[middle - 1] + sorted[middle]) * 0.5;
+}
+
+DnsResponseClass map_rcode_class(std::uint8_t rcode) noexcept {
+    switch (rcode) {
+    case 2: return DnsResponseClass::ServFail;
+    case 3: return DnsResponseClass::NxDomain;
+    case 5: return DnsResponseClass::Refused;
+    default: return DnsResponseClass::OtherRcode;
+    }
+}
+
+DnsResponseClass classify_dns_result(const DnsQueryResult& result) noexcept {
+    if (result.response_class != DnsResponseClass::None) return result.response_class;
+    if (result.status == DnsQueryStatus::Timeout) return DnsResponseClass::Timeout;
+    if (result.status == DnsQueryStatus::Success) return DnsResponseClass::Answer;
+    if (result.status == DnsQueryStatus::Error) {
+        if (result.rcode && *result.rcode != 0) return map_rcode_class(*result.rcode);
+        return DnsResponseClass::TransportError;
+    }
+    return DnsResponseClass::None;
+}
+
+const char* dns_class_fallback_message(DnsResponseClass response_class) noexcept {
+    switch (response_class) {
+    case DnsResponseClass::NoData:
+        return "DNS server returned NOERROR without the requested answer (NODATA).";
+    case DnsResponseClass::NxDomain:
+        return "DNS server reported that the name does not exist (rcode 3, NXDOMAIN).";
+    case DnsResponseClass::ServFail:
+        return "DNS server reported server failure (rcode 2, SERVFAIL).";
+    case DnsResponseClass::Refused:
+        return "DNS server refused the query (rcode 5, REFUSED).";
+    case DnsResponseClass::Truncated:
+        return "DNS response is truncated; TCP fallback is not available.";
+    case DnsResponseClass::OtherRcode:
+        return "DNS server returned a non-zero response code.";
+    case DnsResponseClass::MalformedOrMismatch:
+        return "DNS response was malformed or did not match the query.";
+    case DnsResponseClass::Answer:
+        return "DNS client returned an invalid response time.";
+    case DnsResponseClass::Timeout:
+        return "DNS query timed out.";
+    case DnsResponseClass::TransportError:
+        return "DNS query failed.";
+    case DnsResponseClass::None:
+        return "DNS query failed.";
+    }
+    return "DNS query failed.";
+}
 
 void add_sample(SampleAccumulator& accumulator, double value, std::optional<double>& latest,
                 std::optional<double>& average, std::optional<double>& jitter,
-                std::uint64_t successful_samples) {
+                std::uint64_t successful_samples, std::optional<double>* minimum = nullptr,
+                std::optional<double>* maximum = nullptr) {
     latest = value;
     accumulator.total += static_cast<long double>(value);
     average = static_cast<double>(accumulator.total /
                                   static_cast<long double>(successful_samples));
+    if (minimum && (!*minimum || value < **minimum)) *minimum = value;
+    if (maximum && (!*maximum || value > **maximum)) *maximum = value;
     if (accumulator.previous) {
         accumulator.jitter_total +=
             static_cast<long double>(std::abs(value - *accumulator.previous));
@@ -93,23 +173,26 @@ struct ExecutionState {
     std::mutex mutex;
     DnsBenchmarkSnapshot snapshot;
     std::vector<SampleAccumulator> dns_samples;
+    std::vector<SampleAccumulator> tcp_samples;
     std::vector<SampleAccumulator> icmp_samples;
+    // Only the worker that currently owns a target advances its round index.
+    std::vector<std::size_t> next_round;
     Clock::time_point start;
-    Clock::time_point deadline;
 };
 
 std::chrono::milliseconds elapsed_at(const ExecutionState& state, Clock::time_point now) {
     if (now <= state.start) return std::chrono::milliseconds{0};
-    return std::clamp(std::chrono::duration_cast<std::chrono::milliseconds>(now - state.start),
-                      std::chrono::milliseconds{0}, state.snapshot.plan.duration);
+    return std::chrono::duration_cast<std::chrono::milliseconds>(now - state.start);
 }
 
-void update_elapsed_locked(ExecutionState& state, Clock::time_point now) {
+void update_progress_locked(ExecutionState& state, Clock::time_point now) {
+    // Elapsed time is informational; there is no duration-based cutoff.
     state.snapshot.elapsed = elapsed_at(state, now);
-    const auto duration = state.snapshot.plan.duration.count();
-    double progress = duration > 0 ? static_cast<double>(state.snapshot.elapsed.count()) /
-                                         static_cast<double>(duration)
-                                   : 0.0;
+    const std::uint64_t expected = state.snapshot.expected_requests;
+    double progress = expected > 0
+                          ? static_cast<double>(state.snapshot.completed_requests) /
+                                static_cast<double>(expected)
+                          : 0.0;
     if (!std::isfinite(progress)) progress = 0.0;
     state.snapshot.progress = std::clamp(progress, 0.0, 1.0);
 }
@@ -119,21 +202,32 @@ void publish(ExecutionState& state, Clock::time_point now,
     DnsBenchmarkSnapshot copy;
     {
         std::lock_guard lock(state.mutex);
-        update_elapsed_locked(state, now);
+        update_progress_locked(state, now);
         ++state.snapshot.revision;
         copy = state.snapshot;
     }
     invoke_progress(callback, copy);
 }
 
-void record_dns(ExecutionState& state, std::size_t index, const DnsQueryResult& result,
-                bool stop_requested, Clock::time_point now,
-                const std::function<void(const DnsBenchmarkSnapshot&)>& callback) {
+void begin_request(ExecutionState& state, std::size_t index, Clock::time_point now,
+                   const std::function<void(const DnsBenchmarkSnapshot&)>& callback) {
+    {
+        std::lock_guard lock(state.mutex);
+        ++state.snapshot.attempted_requests;
+        ++state.snapshot.targets[index].attempted_requests;
+    }
+    publish(state, now, callback);
+}
+
+void record_query(ExecutionState& state, std::size_t index, const DnsQueryResult& result,
+                  bool stop_requested, Clock::time_point now,
+                  const std::function<void(const DnsBenchmarkSnapshot&)>& callback, bool tcp) {
     const std::optional<double> sample = valid_latency(result.response_time);
     {
         std::lock_guard lock(state.mutex);
         DnsBenchmarkTargetMetrics& target = state.snapshot.targets[index];
-        DnsBenchmarkDnsMetrics& metrics = target.dns;
+        DnsBenchmarkDnsMetrics& metrics = tcp ? target.tcp : target.dns;
+        SampleAccumulator& samples = tcp ? state.tcp_samples[index] : state.dns_samples[index];
         const bool cancelled =
             result.status == DnsQueryStatus::Cancelled ||
             (stop_requested &&
@@ -142,27 +236,79 @@ void record_dns(ExecutionState& state, std::size_t index, const DnsQueryResult& 
             ++metrics.cancelled_queries;
             target.cancelled = true;
             target.completed = false;
-        } else if (result.status == DnsQueryStatus::Success && sample) {
-            ++metrics.successful_queries;
-            add_sample(state.dns_samples[index], *sample, metrics.latest_response_ms,
-                       metrics.average_response_ms, metrics.jitter_ms,
-                       metrics.successful_queries);
         } else {
-            ++metrics.failed_queries;
-            if (result.status == DnsQueryStatus::Timeout) {
-                metrics.last_error = client_error(result.error, "DNS query timed out.");
+            ++target.completed_requests;
+            ++state.snapshot.completed_requests;
+            if (result.status == DnsQueryStatus::Success && sample) {
+                ++metrics.successful_queries;
+                if (!metrics.first_response_ms) {
+                    metrics.first_response_ms = *sample;
+                } else {
+                    ++metrics.subsequent_successful_queries;
+                    samples.subsequent_total += static_cast<long double>(*sample);
+                    samples.subsequent_values.push_back(*sample);
+                    metrics.subsequent_average_response_ms = static_cast<double>(
+                        samples.subsequent_total /
+                        static_cast<long double>(metrics.subsequent_successful_queries));
+                    metrics.subsequent_median_response_ms =
+                        median_of(samples.subsequent_values);
+                }
+                add_sample(samples, *sample, metrics.latest_response_ms,
+                           metrics.average_response_ms, metrics.jitter_ms,
+                           metrics.successful_queries, &metrics.min_response_ms,
+                           &metrics.max_response_ms);
             } else if (result.status == DnsQueryStatus::Unsupported) {
+                ++metrics.unsupported_queries;
                 metrics.last_error = client_error(result.error, "DNS query is unsupported.");
-            } else if (result.status == DnsQueryStatus::Success) {
-                metrics.last_error = "DNS client returned an invalid response time.";
             } else {
-                metrics.last_error = client_error(result.error, "DNS query failed.");
+                ++metrics.failed_queries;
+                if (result.rcode) metrics.last_rcode = result.rcode;
+                const DnsResponseClass response_class =
+                    result.status == DnsQueryStatus::Success
+                        ? DnsResponseClass::MalformedOrMismatch
+                        : classify_dns_result(result);
+                if (response_class == DnsResponseClass::Timeout) {
+                    ++metrics.timeouts;
+                    metrics.last_error = client_error(result.error, "DNS query timed out.");
+                } else {
+                    ++metrics.errors;
+                    switch (response_class) {
+                    case DnsResponseClass::NoData: ++metrics.nodata_responses; break;
+                    case DnsResponseClass::NxDomain: ++metrics.nxdomain_responses; break;
+                    case DnsResponseClass::ServFail: ++metrics.servfail_responses; break;
+                    case DnsResponseClass::Refused: ++metrics.refused_responses; break;
+                    case DnsResponseClass::Truncated: ++metrics.truncated_responses; break;
+                    case DnsResponseClass::OtherRcode: ++metrics.other_rcode_responses; break;
+                    case DnsResponseClass::MalformedOrMismatch:
+                    case DnsResponseClass::Answer:
+                        ++metrics.malformed_responses;
+                        break;
+                    case DnsResponseClass::TransportError:
+                    default:
+                        ++metrics.transport_errors;
+                        break;
+                    }
+                    metrics.last_error = client_error(
+                        result.error, dns_class_fallback_message(response_class));
+                }
             }
         }
         const std::uint64_t attempted = metrics.successful_queries + metrics.failed_queries;
         metrics.failure_percent = percentage(metrics.failed_queries, attempted);
     }
     publish(state, now, callback);
+}
+
+void record_dns(ExecutionState& state, std::size_t index, const DnsQueryResult& result,
+                bool stop_requested, Clock::time_point now,
+                const std::function<void(const DnsBenchmarkSnapshot&)>& callback) {
+    record_query(state, index, result, stop_requested, now, callback, false);
+}
+
+void record_tcp(ExecutionState& state, std::size_t index, const DnsQueryResult& result,
+                bool stop_requested, Clock::time_point now,
+                const std::function<void(const DnsBenchmarkSnapshot&)>& callback) {
+    record_query(state, index, result, stop_requested, now, callback, true);
 }
 
 void record_icmp(ExecutionState& state, std::size_t index, const IcmpEchoResult& result,
@@ -182,22 +328,55 @@ void record_icmp(ExecutionState& state, std::size_t index, const IcmpEchoResult&
             target.cancelled = true;
             target.completed = false;
         } else if (result.status == IcmpEchoStatus::Unsupported) {
+            ++target.completed_requests;
+            ++state.snapshot.completed_requests;
             ++metrics.unsupported;
             metrics.last_error = client_error(result.error, "ICMP echo is unsupported.");
+        } else if (result.status == IcmpEchoStatus::AccessDenied) {
+            ++target.completed_requests;
+            ++state.snapshot.completed_requests;
+            ++metrics.access_denied;
+            metrics.last_error =
+                client_error(result.error, "ICMP echo is blocked by policy; direct DNS is unaffected.");
+        } else if (result.status == IcmpEchoStatus::NotSent) {
+            ++target.completed_requests;
+            ++state.snapshot.completed_requests;
+            ++metrics.not_sent;
+            metrics.last_error =
+                client_error(result.error, "ICMP echo was not sent; direct DNS is unaffected.");
         } else if (result.status == IcmpEchoStatus::Success && sample) {
+            ++target.completed_requests;
+            ++state.snapshot.completed_requests;
             ++metrics.sent;
             ++metrics.received;
             add_sample(state.icmp_samples[index], *sample, metrics.latest_rtt_ms,
-                       metrics.average_rtt_ms, metrics.jitter_ms, metrics.received);
+                       metrics.average_rtt_ms, metrics.jitter_ms, metrics.received,
+                       &metrics.min_rtt_ms, &metrics.max_rtt_ms);
         } else {
-            ++metrics.sent;
-            ++metrics.lost;
-            if (result.status == IcmpEchoStatus::Timeout) {
-                metrics.last_error = client_error(result.error, "ICMP echo timed out.");
-            } else if (result.status == IcmpEchoStatus::Success) {
-                metrics.last_error = "ICMP client returned an invalid RTT.";
+            ++target.completed_requests;
+            ++state.snapshot.completed_requests;
+            // Only probes that actually left the host count as sent/lost.
+            if (result.transmitted) {
+                ++metrics.sent;
+                ++metrics.lost;
+                if (result.status == IcmpEchoStatus::Timeout) {
+                    ++metrics.timeouts;
+                    metrics.last_error = client_error(result.error, "ICMP echo timed out.");
+                } else if (result.status == IcmpEchoStatus::NetworkUnreachable) {
+                    ++metrics.network_unreachable;
+                    metrics.last_error =
+                        client_error(result.error, "ICMP destination network unreachable.");
+                } else if (result.status == IcmpEchoStatus::Success) {
+                    ++metrics.errors;
+                    metrics.last_error = "ICMP client returned an invalid RTT.";
+                } else {
+                    ++metrics.errors;
+                    metrics.last_error = client_error(result.error, "ICMP echo failed.");
+                }
             } else {
-                metrics.last_error = client_error(result.error, "ICMP echo failed.");
+                ++metrics.not_sent;
+                metrics.last_error =
+                    client_error(result.error, "ICMP echo was not sent; direct DNS is unaffected.");
             }
         }
         metrics.loss_percent = percentage(metrics.lost, metrics.sent);
@@ -205,22 +384,32 @@ void record_icmp(ExecutionState& state, std::size_t index, const IcmpEchoResult&
     publish(state, now, callback);
 }
 
-void mark_completed(ExecutionState& state, std::size_t index, Clock::time_point now,
-                    const std::function<void(const DnsBenchmarkSnapshot&)>& callback) {
+bool target_attempted(const DnsBenchmarkTargetMetrics& target) noexcept {
+    return target.attempted_requests > 0 || target.completed_requests > 0 ||
+           target.dns.successful_queries != 0 || target.dns.failed_queries != 0 ||
+           target.dns.cancelled_queries != 0 || target.dns.unsupported_queries != 0 ||
+           target.tcp.successful_queries != 0 || target.tcp.failed_queries != 0 ||
+           target.tcp.cancelled_queries != 0 || target.tcp.unsupported_queries != 0 ||
+           target.icmp.sent != 0 || target.icmp.unsupported != 0 || target.icmp.cancelled != 0 ||
+           target.icmp.access_denied != 0 || target.icmp.not_sent != 0;
+}
+
+void mark_finished(ExecutionState& state, std::size_t index, Clock::time_point now,
+                   const std::function<void(const DnsBenchmarkSnapshot&)>& callback) {
     {
         std::lock_guard lock(state.mutex);
-        state.snapshot.targets[index].completed = true;
+        DnsBenchmarkTargetMetrics& target = state.snapshot.targets[index];
+        target.completed = target.expected_requests > 0 &&
+                           target.attempted_requests >= target.expected_requests;
     }
     publish(state, now, callback);
 }
 
-std::chrono::milliseconds remaining_timeout(Clock::time_point deadline, Clock::time_point now) {
-    if (now >= deadline) return std::chrono::milliseconds{0};
-    const auto remaining = deadline - now;
-    auto rounded = std::chrono::duration_cast<std::chrono::milliseconds>(remaining);
-    if (rounded < remaining) ++rounded;
-    if (rounded <= std::chrono::milliseconds{0}) return std::chrono::milliseconds{1};
-    return rounded;
+void mark_interrupted_targets(DnsBenchmarkSnapshot& snapshot) noexcept {
+    for (DnsBenchmarkTargetMetrics& target : snapshot.targets) {
+        if (target.completed) continue;
+        if (target_attempted(target)) target.cancelled = true;
+    }
 }
 
 class TargetQueue {
@@ -269,11 +458,19 @@ private:
 };
 
 struct BenchmarkControl {
-    explicit BenchmarkControl(std::size_t target_count) : queue(target_count) {}
+    explicit BenchmarkControl(std::size_t target_count)
+        : queue(target_count), unfinished_targets(target_count) {}
     TargetQueue queue;
     std::atomic<bool> external_cancelled{false};
+    std::atomic<std::size_t> unfinished_targets{0};
     std::mutex error_mutex;
     std::string error;
+
+    // Called exactly once per target when all of its rounds are done. Without
+    // a global deadline, closing the queue here is what lets workers finish.
+    void target_finished() noexcept {
+        if (unfinished_targets.fetch_sub(1, std::memory_order_acq_rel) == 1) queue.close();
+    }
 
     void fail(std::string message) noexcept {
         try {
@@ -289,79 +486,106 @@ struct BenchmarkControl {
     }
 };
 
-bool execute_target(std::size_t index, const std::vector<DnsBenchmarkTarget>& targets,
-                    const DnsBenchmarkPlan& plan, DnsQueryClient& dns, IcmpEchoClient* icmp,
-                    Clock& clock, ExecutionState& state, std::stop_token stop,
-                    const std::function<void(const DnsBenchmarkSnapshot&)>& callback) {
-    if (stop.stop_requested()) return false;
-    Clock::time_point now = clock.now();
-    if (now >= state.deadline) {
-        mark_completed(state, index, now, callback);
-        return false;
+DnsQueryResult run_dns_query(DnsQueryClient* client, const DnsBenchmarkPlan& plan,
+                             const DnsBenchmarkTarget& target, std::stop_token stop,
+                             const char* unavailable_message, const char* exception_prefix) {
+    DnsQueryResult result;
+    if (client == nullptr) {
+        result.status = DnsQueryStatus::Unsupported;
+        result.error = unavailable_message;
+        return result;
     }
-
     DnsQueryRequest request;
-    request.target = targets[index];
+    request.target = target;
     request.query_name = plan.query_name;
-    request.timeout = std::min(plan.query_timeout, remaining_timeout(state.deadline, now));
-    DnsQueryResult dns_result;
+    request.timeout = plan.query_timeout;
     try {
-        dns_result = dns.query(request, stop);
+        result = client->query(request, stop);
     } catch (const std::exception& error) {
-        dns_result.status = DnsQueryStatus::Error;
-        dns_result.error = exception_text(error, "DNS client failed: ");
+        result.status = DnsQueryStatus::Error;
+        result.error = exception_text(error, exception_prefix);
     } catch (...) {
-        dns_result.status = DnsQueryStatus::Error;
-        dns_result.error = "DNS client failed with an unknown exception.";
+        result.status = DnsQueryStatus::Error;
+        result.error = std::string(exception_prefix) + "unknown exception.";
     }
-    now = clock.now();
-    record_dns(state, index, dns_result, stop.stop_requested(), now, callback);
+    return result;
+}
+
+IcmpEchoResult run_icmp_echo(IcmpEchoClient* client, const DnsBenchmarkPlan& plan,
+                             const DnsBenchmarkTarget& target, std::stop_token stop) {
+    IcmpEchoResult result;
+    if (client == nullptr) {
+        result.status = IcmpEchoStatus::Unsupported;
+        result.transmitted = false;
+        result.error = "Supplementary ICMP echo client is unavailable.";
+        return result;
+    }
+    IcmpEchoRequest request;
+    request.target = target;
+    request.timeout = plan.query_timeout;
+    try {
+        result = client->echo(request, stop);
+    } catch (const std::exception& error) {
+        result = IcmpEchoResult{};
+        result.status = IcmpEchoStatus::Error;
+        result.transmitted = false;
+        result.error = exception_text(error, "ICMP client failed: ");
+    } catch (...) {
+        result = IcmpEchoResult{};
+        result.status = IcmpEchoStatus::Error;
+        result.transmitted = false;
+        result.error = "ICMP client failed with an unknown exception.";
+    }
+    return result;
+}
+
+// Executes one request for each enabled transport for this round. A UTP/TCP
+// round is skipped once the DNS query count has been reached, and an ICMP
+// round is skipped once the ICMP probe count has been reached. There is no
+// global deadline: every planned request is attempted unless cancellation is
+// requested.
+bool execute_round(std::size_t index, std::size_t round,
+                   const std::vector<DnsBenchmarkTarget>& targets, const DnsBenchmarkPlan& plan,
+                   DnsQueryClient* dns, DnsQueryClient* tcp, IcmpEchoClient* icmp, Clock& clock,
+                   ExecutionState& state, std::stop_token stop,
+                   const std::function<void(const DnsBenchmarkSnapshot&)>& callback) {
     if (stop.stop_requested()) return false;
+    const DnsBenchmarkTarget& target = targets[index];
 
-    now = clock.now();
-    if (now >= state.deadline) {
-        mark_completed(state, index, now, callback);
-        return false;
-    }
-
-    if (plan.icmp_enabled) {
-        IcmpEchoResult icmp_result;
-        if (icmp == nullptr) {
-            icmp_result.status = IcmpEchoStatus::Unsupported;
-            icmp_result.error = "Supplementary ICMP echo client is unavailable.";
-        } else {
-            IcmpEchoRequest echo_request;
-            echo_request.target = targets[index];
-            echo_request.timeout =
-                std::min(plan.query_timeout, remaining_timeout(state.deadline, now));
-            try {
-                icmp_result = icmp->echo(echo_request, stop);
-            } catch (const std::exception& error) {
-                icmp_result.status = IcmpEchoStatus::Error;
-                icmp_result.error = exception_text(error, "ICMP client failed: ");
-            } catch (...) {
-                icmp_result.status = IcmpEchoStatus::Error;
-                icmp_result.error = "ICMP client failed with an unknown exception.";
-            }
-        }
-        now = clock.now();
-        record_icmp(state, index, icmp_result, stop.stop_requested(), now, callback);
+    if (plan.udp_enabled && round < plan.dns_queries_per_server) {
+        begin_request(state, index, clock.now(), callback);
+        DnsQueryResult result = run_dns_query(dns, plan, target, stop,
+                                              "Direct UDP/53 DNS client is unavailable.",
+                                              "DNS client failed: ");
+        record_dns(state, index, result, stop.stop_requested(), clock.now(), callback);
         if (stop.stop_requested()) return false;
     }
 
-    now = clock.now();
-    if (now >= state.deadline) {
-        mark_completed(state, index, now, callback);
-        return false;
+    if (plan.tcp_enabled && round < plan.dns_queries_per_server) {
+        begin_request(state, index, clock.now(), callback);
+        DnsQueryResult result = run_dns_query(tcp, plan, target, stop,
+                                              "Direct TCP/53 DNS client is unavailable.",
+                                              "TCP DNS client failed: ");
+        record_tcp(state, index, result, stop.stop_requested(), clock.now(), callback);
+        if (stop.stop_requested()) return false;
     }
+
+    if (plan.icmp_enabled && round < plan.icmp_probes_per_server) {
+        begin_request(state, index, clock.now(), callback);
+        IcmpEchoResult result = run_icmp_echo(icmp, plan, target, stop);
+        record_icmp(state, index, result, stop.stop_requested(), clock.now(), callback);
+        if (stop.stop_requested()) return false;
+    }
+
     return true;
 }
 
 class WorkersGuard {
 public:
     WorkersGuard(std::vector<std::jthread>& workers, BenchmarkControl& control,
-                 std::stop_source& stop, DnsQueryClient& dns, IcmpEchoClient* icmp)
-        : workers_(workers), control_(control), stop_(stop), dns_(dns), icmp_(icmp) {}
+                 std::stop_source& stop, DnsQueryClient& dns, DnsQueryClient* tcp,
+                 IcmpEchoClient* icmp)
+        : workers_(workers), control_(control), stop_(stop), dns_(dns), tcp_(tcp), icmp_(icmp) {}
 
     ~WorkersGuard() {
         if (!joined_) stop_and_join();
@@ -373,6 +597,12 @@ public:
         try {
             dns_.cancel_pending();
         } catch (...) {
+        }
+        if (tcp_) {
+            try {
+                tcp_->cancel_pending();
+            } catch (...) {
+            }
         }
         if (icmp_) {
             try {
@@ -399,6 +629,7 @@ private:
     BenchmarkControl& control_;
     std::stop_source& stop_;
     DnsQueryClient& dns_;
+    DnsQueryClient* tcp_;
     IcmpEchoClient* icmp_;
     bool joined_ = false;
 };
@@ -427,8 +658,12 @@ public:
 }  // namespace
 
 DnsBenchmarkPlan normalize_dns_benchmark_plan(DnsBenchmarkPlan plan) {
-    plan.duration = std::clamp(plan.duration, dns_benchmark_min_duration,
-                               dns_benchmark_max_duration);
+    plan.dns_queries_per_server = std::clamp(plan.dns_queries_per_server,
+                                             dns_benchmark_min_queries_per_server,
+                                             dns_benchmark_max_queries_per_server);
+    plan.icmp_probes_per_server = std::clamp(plan.icmp_probes_per_server,
+                                             dns_benchmark_min_icmp_probes_per_server,
+                                             dns_benchmark_max_icmp_probes_per_server);
     plan.query_timeout = std::clamp(plan.query_timeout, dns_benchmark_min_query_timeout,
                                     dns_benchmark_max_query_timeout);
     plan.concurrency = std::clamp(plan.concurrency, dns_benchmark_min_concurrency,
@@ -465,6 +700,10 @@ bool validate_dns_benchmark_plan(const DnsBenchmarkPlan& plan, std::string* erro
         set_error(error, "Select at least one DNS server to benchmark.");
         return false;
     }
+    if (!plan.udp_enabled && !plan.tcp_enabled) {
+        set_error(error, "Enable at least one DNS transport (UDP/53 or TCP/53).");
+        return false;
+    }
     for (const DnsBenchmarkTarget& target : plan.targets) {
         if (target.protocol != DnsProtocol::Ipv4 && target.protocol != DnsProtocol::Ipv6) {
             set_error(error, "A DNS benchmark target has an invalid IP protocol.");
@@ -484,8 +723,8 @@ bool validate_dns_benchmark_plan(const DnsBenchmarkPlan& plan, std::string* erro
 }
 
 DnsBenchmarkRunner::DnsBenchmarkRunner(DnsQueryClient& dns, IcmpEchoClient* icmp,
-                                       DnsBenchmarkClock* clock)
-    : dns_(dns), icmp_(icmp), clock_(clock) {}
+                                       DnsBenchmarkClock* clock, DnsQueryClient* tcp)
+    : dns_(dns), icmp_(icmp), clock_(clock), tcp_(tcp) {}
 
 DnsBenchmarkSnapshot DnsBenchmarkRunner::run(
     const DnsBenchmarkPlan& requested_plan, std::stop_token stop,
@@ -522,16 +761,12 @@ DnsBenchmarkSnapshot DnsBenchmarkRunner::run(
     ExecutionState state;
     state.snapshot = initial_snapshot(plan, DnsBenchmarkStatus::Running);
     state.snapshot.cancelled = stop.stop_requested();
-    if (state.snapshot.cancelled) {
-        for (DnsBenchmarkTargetMetrics& target : state.snapshot.targets) {
-            target.cancelled = true;
-        }
-    }
     state.snapshot.revision = 1;
     state.dns_samples.resize(plan.targets.size());
+    state.tcp_samples.resize(plan.targets.size());
     state.icmp_samples.resize(plan.targets.size());
+    state.next_round.assign(plan.targets.size(), 0);
     state.start = start;
-    state.deadline = start + plan.duration;
     invoke_progress(on_progress, state.snapshot);
 
     BenchmarkControl control(plan.targets.size());
@@ -550,6 +785,12 @@ DnsBenchmarkSnapshot DnsBenchmarkRunner::run(
             dns_.cancel_pending();
         } catch (...) {
         }
+        if (tcp_) {
+            try {
+                tcp_->cancel_pending();
+            } catch (...) {
+            }
+        }
         if (icmp_) {
             try {
                 icmp_->cancel_pending();
@@ -559,8 +800,9 @@ DnsBenchmarkSnapshot DnsBenchmarkRunner::run(
     });
 
     std::vector<std::jthread> workers;
-    WorkersGuard guard(workers, control, local_stop, dns_, icmp_);
+    WorkersGuard guard(workers, control, local_stop, dns_, tcp_, icmp_);
     const std::size_t worker_count = std::min(plan.concurrency, plan.targets.size());
+    const std::size_t rounds = total_rounds(plan);
     try {
         workers.reserve(worker_count);
         for (std::size_t worker_index = 0; worker_index < worker_count; ++worker_index) {
@@ -570,16 +812,30 @@ DnsBenchmarkSnapshot DnsBenchmarkRunner::run(
                 try {
                     while (!local_stop.stop_requested() && !actual_token.stop_requested()) {
                         const std::stop_token token = local_stop.get_token();
-                        Clock::time_point now = clock.now();
-                        if (now >= state.deadline) break;
                         const std::optional<std::size_t> index =
                             control.queue.pop(token, actual_token);
                         if (!index) break;
-                        const bool continue_target =
-                            execute_target(*index, plan.targets, plan, dns_, icmp_, clock, state,
-                                           token, on_progress);
-                        if (!continue_target) break;
-                        if (!control.queue.push(*index, token)) break;
+                        const std::size_t target_index = *index;
+                        const std::size_t round = state.next_round[target_index];
+                        if (round >= rounds) {
+                            mark_finished(state, target_index, clock.now(), on_progress);
+                            control.target_finished();
+                            continue;
+                        }
+                        const bool completed_round =
+                            execute_round(target_index, round, plan.targets, plan, &dns_, tcp_,
+                                          icmp_, clock, state, token, on_progress);
+                        if (!completed_round || local_stop.stop_requested() ||
+                            actual_token.stop_requested()) {
+                            break;
+                        }
+                        state.next_round[target_index] = round + 1;
+                        if (round + 1 >= rounds) {
+                            mark_finished(state, target_index, clock.now(), on_progress);
+                            control.target_finished();
+                        } else if (!control.queue.push(target_index, token)) {
+                            break;
+                        }
                     }
                 } catch (const std::exception& error) {
                     control.fail(exception_text(error, "Benchmark worker failed: "));
@@ -604,7 +860,7 @@ DnsBenchmarkSnapshot DnsBenchmarkRunner::run(
 
     guard.join();
 
-    Clock::time_point now = state.deadline;
+    Clock::time_point now = start;
     try {
         now = clock.now();
     } catch (const std::exception& error) {
@@ -619,29 +875,27 @@ DnsBenchmarkSnapshot DnsBenchmarkRunner::run(
     DnsBenchmarkSnapshot result;
     {
         std::lock_guard lock(state.mutex);
-        update_elapsed_locked(state, now);
+        update_progress_locked(state, now);
         if (!internal_error.empty()) {
             state.snapshot.status = DnsBenchmarkStatus::Failed;
             state.snapshot.error = internal_error;
             state.snapshot.cancelled = externally_cancelled;
-            for (DnsBenchmarkTargetMetrics& target : state.snapshot.targets) {
-                target.completed = false;
-                target.cancelled = externally_cancelled || target.cancelled;
-            }
+            if (externally_cancelled) mark_interrupted_targets(state.snapshot);
         } else if (externally_cancelled) {
             state.snapshot.status = DnsBenchmarkStatus::Cancelled;
             state.snapshot.cancelled = true;
-            for (DnsBenchmarkTargetMetrics& target : state.snapshot.targets) {
-                target.completed = false;
-                target.cancelled = true;
-            }
+            // Targets that finished all planned requests keep their complete
+            // results; partially attempted targets are Cancelled; untouched
+            // targets stay neither completed nor cancelled (Not tested).
+            mark_interrupted_targets(state.snapshot);
         } else {
             state.snapshot.status = DnsBenchmarkStatus::Completed;
             state.snapshot.cancelled = false;
-            state.snapshot.progress = 1.0;
             for (DnsBenchmarkTargetMetrics& target : state.snapshot.targets) {
-                target.completed = true;
+                target.completed = target.expected_requests > 0 &&
+                                   target.attempted_requests >= target.expected_requests;
             }
+            state.snapshot.progress = 1.0;
         }
         ++state.snapshot.revision;
         result = state.snapshot;
@@ -653,9 +907,10 @@ DnsBenchmarkSnapshot DnsBenchmarkRunner::run(
 DnsBenchmarkSession::DnsBenchmarkSession(std::shared_ptr<DnsQueryClient> dns,
                                          std::shared_ptr<IcmpEchoClient> icmp,
                                          std::function<void()> notify,
-                                         std::shared_ptr<DnsBenchmarkClock> clock)
+                                         std::shared_ptr<DnsBenchmarkClock> clock,
+                                         std::shared_ptr<DnsQueryClient> tcp)
     : dns_(std::move(dns)), icmp_(std::move(icmp)), clock_(std::move(clock)),
-      notify_(std::move(notify)) {
+      tcp_(std::move(tcp)), notify_(std::move(notify)) {
     state_.plan = normalize_dns_benchmark_plan(DnsBenchmarkPlan{});
 }
 
@@ -674,14 +929,14 @@ DnsBenchmarkSession::~DnsBenchmarkSession() {
 
 bool DnsBenchmarkSession::start(DnsBenchmarkPlan requested_plan, std::string* error) {
     set_error(error, {});
-    if (!dns_) {
-        set_error(error, "A DNS query client is required.");
-        return false;
-    }
     DnsBenchmarkPlan plan = normalize_dns_benchmark_plan(std::move(requested_plan));
     std::string validation_error;
     if (!validate_dns_benchmark_plan(plan, &validation_error)) {
         set_error(error, std::move(validation_error));
+        return false;
+    }
+    if (!dns_) {
+        set_error(error, "A DNS query client is required.");
         return false;
     }
 
@@ -747,17 +1002,22 @@ void DnsBenchmarkSession::cancel() noexcept {
             state_.status == DnsBenchmarkStatus::Completed) {
             state_.status = DnsBenchmarkStatus::Cancelled;
         }
-        for (DnsBenchmarkTargetMetrics& target : state_.targets) {
-            target.cancelled = true;
-            target.completed = false;
-        }
+        mark_interrupted_targets(state_);
         ++state_.revision;
         source = stop_source_;
     }
     source.request_stop();
-    try {
-        dns_->cancel_pending();
-    } catch (...) {
+    if (dns_) {
+        try {
+            dns_->cancel_pending();
+        } catch (...) {
+        }
+    }
+    if (tcp_) {
+        try {
+            tcp_->cancel_pending();
+        } catch (...) {
+        }
     }
     if (icmp_) {
         try {
@@ -815,7 +1075,7 @@ bool DnsBenchmarkSession::running() const {
 void DnsBenchmarkSession::worker_main(DnsBenchmarkPlan plan) {
     DnsBenchmarkSnapshot result;
     try {
-        DnsBenchmarkRunner runner(*dns_, icmp_.get(), clock_.get());
+        DnsBenchmarkRunner runner(*dns_, icmp_.get(), clock_.get(), tcp_.get());
         result = runner.run(plan, stop_source_.get_token(),
                             [this](const DnsBenchmarkSnapshot& progress) {
                                 update_progress(progress);
@@ -844,10 +1104,7 @@ void DnsBenchmarkSession::worker_main(DnsBenchmarkPlan plan) {
             state_.cancelled = true;
             if (state_.status == DnsBenchmarkStatus::Completed) {
                 state_.status = DnsBenchmarkStatus::Cancelled;
-                for (DnsBenchmarkTargetMetrics& target : state_.targets) {
-                    target.completed = false;
-                    target.cancelled = true;
-                }
+                mark_interrupted_targets(state_);
             }
         }
     }
@@ -870,10 +1127,7 @@ void DnsBenchmarkSession::update_progress(DnsBenchmarkSnapshot progress) {
             if (state_.status == DnsBenchmarkStatus::Running ||
                 state_.status == DnsBenchmarkStatus::Completed) {
                 state_.status = DnsBenchmarkStatus::Cancelled;
-                for (DnsBenchmarkTargetMetrics& target : state_.targets) {
-                    target.completed = false;
-                    target.cancelled = true;
-                }
+                mark_interrupted_targets(state_);
             }
         }
     }

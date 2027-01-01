@@ -25,6 +25,7 @@ struct FakeSystem final : public DnsSystemApi {
     std::string list_error;
     std::string read_error;
     std::string write_error;
+    bool write_elevation_required = false;
     std::pair<std::string, int> fail_write{};
     bool fail_write_set = false;
     bool fail_readback = false;
@@ -70,6 +71,7 @@ struct FakeSystem final : public DnsSystemApi {
         const auto key = std::make_pair(guid, static_cast<int>(config.protocol));
         if (!write_error.empty() && (!fail_write_set || fail_write == key)) {
             result.error = write_error;
+            result.elevation_required = write_elevation_required;
             return result;
         }
         result.ok = true;
@@ -262,6 +264,102 @@ void test_apply_and_rollback_reporting() {
     check(snapshot.rollback_records.size() >= 1, "rollback information must remain available");
 }
 
+void test_per_server_apply_uses_confirmed_single_protocol_flow() {
+    Harness harness;
+    const std::string guid = "{AAAAAAAA-0000-0000-0000-000000000001}";
+    harness.system->configs[std::make_pair(guid, 4)] =
+        DnsServerConfig{DnsProtocol::Ipv4, DnsConfigMode::Static, {"8.8.8.8"}};
+    harness.system->configs[std::make_pair(guid, 6)] =
+        DnsServerConfig{DnsProtocol::Ipv6, DnsConfigMode::Static, {"2001:4860:4860::8888"}};
+
+    // Mirrors a catalog row's Apply DNS: one confirmed protocol change using
+    // the existing validated apply, rollback and read-back path.
+    DnsApplyPlan plan;
+    plan.adapter_guid = guid;
+    DnsProtocolChange change;
+    change.protocol = DnsProtocol::Ipv4;
+    change.desired = DnsServerConfig{DnsProtocol::Ipv4, DnsConfigMode::Static, {"1.1.1.1", "1.0.0.1"}};
+    plan.changes = {change};
+    harness.controller->request_apply(plan, true);
+    const auto snapshot = harness.wait_until(
+        [](const DnsManagerSnapshot& state) {
+            return !state.operation.busy && state.operation.kind == DnsOperationKind::Apply;
+        },
+        "per-server apply must complete");
+    check(snapshot.operation.success && snapshot.operation.last_apply.ok,
+          "per-server apply must report confirmed success");
+    check(harness.system->configs[std::make_pair(guid, 4)].servers ==
+              std::vector<std::string>({"1.1.1.1", "1.0.0.1"}),
+          "per-server apply must write and confirm the selected IPv4 addresses");
+    check(harness.system->configs[std::make_pair(guid, 6)].servers ==
+              std::vector<std::string>({"2001:4860:4860::8888"}),
+          "applying an IPv4 catalog entry must leave IPv6 unchanged");
+    check(snapshot.rollback_records.size() == 1 &&
+              snapshot.rollback_records[0].previous.servers == std::vector<std::string>({"8.8.8.8"}),
+          "per-server apply must preserve the previous DNS in the rollback store");
+}
+
+void test_apply_failure_and_elevation_cancel_preserve_adapter_dns() {
+    const std::string guid = "{AAAAAAAA-0000-0000-0000-000000000001}";
+    const std::vector<std::string> previous{"8.8.8.8"};
+    DnsApplyPlan plan;
+    plan.adapter_guid = guid;
+    DnsProtocolChange change;
+    change.protocol = DnsProtocol::Ipv4;
+    change.desired = DnsServerConfig{DnsProtocol::Ipv4, DnsConfigMode::Static, {"1.1.1.1"}};
+    plan.changes = {change};
+
+    {
+        Harness harness;
+        harness.system->configs[std::make_pair(guid, 4)] =
+            DnsServerConfig{DnsProtocol::Ipv4, DnsConfigMode::Static, previous};
+        harness.system->write_error = "Windows could not change the DNS settings.";
+        harness.controller->request_apply(plan, true);
+        const auto snapshot = harness.wait_until(
+            [](const DnsManagerSnapshot& state) {
+                return !state.operation.busy && state.operation.kind == DnsOperationKind::Apply;
+            },
+            "failed apply must complete");
+        check(!snapshot.operation.success && snapshot.operation.error,
+              "failed apply must report the failure");
+        check(harness.system->configs[std::make_pair(guid, 4)].servers == previous,
+              "a failed write must preserve the adapter's existing DNS settings");
+        check(snapshot.rollback_records.size() == 1 &&
+                  snapshot.rollback_records[0].previous.servers == previous,
+              "the recovery point saved before a failed write must keep the previous configuration");
+    }
+    {
+        Harness harness;
+        harness.system->configs[std::make_pair(guid, 4)] =
+            DnsServerConfig{DnsProtocol::Ipv4, DnsConfigMode::Static, previous};
+        harness.system->write_error = "Access is denied.";
+        harness.system->write_elevation_required = true;
+        harness.elevation->cancel = true;
+        harness.controller->request_apply(plan, true);
+        const auto snapshot = harness.wait_until(
+            [](const DnsManagerSnapshot& state) {
+                return !state.operation.busy && state.operation.kind == DnsOperationKind::Apply;
+            },
+            "cancelled elevation must complete");
+        check(harness.elevation->write_calls == 1,
+              "an access-denied write must request elevation exactly once");
+        check(!snapshot.operation.success && snapshot.operation.error,
+              "cancelled elevation must not report success");
+        check(snapshot.operation.last_apply.elevation_requested &&
+                  snapshot.operation.last_apply.elevation_cancelled,
+              "cancelled elevation must be reported as such");
+        check(snapshot.operation.last_apply.outcomes.size() == 1 &&
+                  snapshot.operation.last_apply.outcomes[0].status ==
+                      DnsApplyOutcomeStatus::Cancelled,
+              "cancelled elevation must produce a Cancelled outcome");
+        check(harness.system->configs[std::make_pair(guid, 4)].servers == previous,
+              "cancelling elevation must preserve the adapter's existing DNS settings");
+        check(snapshot.rollback_records.size() == 1 &&
+                  snapshot.rollback_records[0].previous.servers == previous,
+              "cancelling elevation must keep the previous configuration as the recovery point");
+    }
+}
+
 void test_flush_states() {
     Harness harness;
     harness.controller->request_flush(true);
@@ -301,6 +399,8 @@ int main() {
     try {
         test_refresh_requires_explicit_adapter_selection();
         test_apply_and_rollback_reporting();
+        test_per_server_apply_uses_confirmed_single_protocol_flow();
+        test_apply_failure_and_elevation_cancel_preserve_adapter_dns();
         test_flush_states();
         test_stop_unblocks();
     } catch (const std::exception& exception) {

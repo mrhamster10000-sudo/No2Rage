@@ -52,7 +52,7 @@ constexpr float kManageToolbarHeight = 48.0f;
 constexpr float kTargetRowHeight = 42.0f;
 constexpr float kManageButtonHeight = 32.0f;
 constexpr float kDnsCatalogRowHeight = 56.0f;
-constexpr float kDnsBenchmarkResultRowHeight = 74.0f;
+constexpr float kDnsBenchmarkResultRowHeight = 92.0f;
 constexpr std::size_t kDnsAdapterDropdownRows = 6;
 constexpr float kRangeButtonWidth = 48.0f;
 constexpr float kRangeButtonGap = 6.0f;
@@ -396,6 +396,7 @@ struct DnsPageLayout {
     D2D1_RECT_F catalog_scrollbar_thumb{};
     std::array<D2D1_RECT_F, dns_catalog_max_visible_rows> catalog_rows{};
     std::array<D2D1_RECT_F, dns_catalog_max_visible_rows> catalog_test_buttons{};
+    std::array<D2D1_RECT_F, dns_catalog_max_visible_rows> catalog_apply_buttons{};
     std::size_t visible_catalog_rows = dns_catalog_page_size;
     D2D1_RECT_F add_button{};
     D2D1_RECT_F edit_button{};
@@ -415,15 +416,23 @@ struct DnsPageLayout {
 
     // Dedicated benchmark body. It does not overlap or reconfigure DNS Apply.
     D2D1_RECT_F benchmark_panel{};
-    std::array<D2D1_RECT_F, 3> benchmark_duration_buttons{};
-    D2D1_RECT_F benchmark_custom_duration_field{};
+    D2D1_RECT_F benchmark_queries_down{};
+    D2D1_RECT_F benchmark_queries_value{};
+    D2D1_RECT_F benchmark_queries_up{};
+    D2D1_RECT_F benchmark_icmp_probes_down{};
+    D2D1_RECT_F benchmark_icmp_probes_value{};
+    D2D1_RECT_F benchmark_icmp_probes_up{};
     D2D1_RECT_F benchmark_concurrency_down{};
     D2D1_RECT_F benchmark_concurrency_value{};
     D2D1_RECT_F benchmark_concurrency_up{};
+    D2D1_RECT_F benchmark_query_field{};
+    D2D1_RECT_F benchmark_udp_toggle{};
+    D2D1_RECT_F benchmark_tcp_toggle{};
     D2D1_RECT_F benchmark_icmp_toggle{};
     D2D1_RECT_F benchmark_test_all_button{};
     D2D1_RECT_F benchmark_test_selected_button{};
     D2D1_RECT_F benchmark_test_individual_button{};
+    D2D1_RECT_F benchmark_advanced_toggle{};
     D2D1_RECT_F benchmark_cancel_button{};
     D2D1_RECT_F benchmark_close_button{};
     D2D1_RECT_F benchmark_progress{};
@@ -435,6 +444,7 @@ struct DnsPageLayout {
     D2D1_RECT_F benchmark_results_next_button{};
     std::array<D2D1_RECT_F, dns_benchmark_max_visible_results> benchmark_result_rows{};
     std::size_t visible_benchmark_result_rows = 1;
+    float benchmark_result_row_height = 64.0f;
 };
 
 TargetsPageLayout compute_targets_layout(float width, float height) noexcept {
@@ -566,7 +576,7 @@ SettingsPageLayout compute_settings_layout(float width, float height, SettingsSe
     return page;
 }
 
-DnsPageLayout compute_dns_layout(float width, float height) noexcept {
+DnsPageLayout compute_dns_layout(float width, float height, bool benchmark_advanced_open = false) noexcept {
     DnsPageLayout page;
     const float left = content_left();
     const float right = std::max(left + 320.0f, width - kMargin);
@@ -675,8 +685,10 @@ DnsPageLayout compute_dns_layout(float width, float height) noexcept {
                                            page.catalog_card.right - 22.0f,
                                            y + dns_catalog_row_height() - 4.0f);
         const D2D1_RECT_F row = page.catalog_rows[i];
-        page.catalog_test_buttons[i] = D2D1::RectF(row.right - 68.0f, row.top + 5.0f,
-                                                   row.right - 7.0f, row.top + 28.0f);
+        page.catalog_apply_buttons[i] = D2D1::RectF(row.right - 95.0f, row.top + 5.0f,
+                                                    row.right - 7.0f, row.top + 28.0f);
+        page.catalog_test_buttons[i] = D2D1::RectF(row.right - 144.0f, row.top + 5.0f,
+                                                   row.right - 100.0f, row.top + 28.0f);
     }
     page.catalog_scrollbar_track =
         D2D1::RectF(page.catalog_card.right - 12.0f, rows_top, page.catalog_card.right - 6.0f,
@@ -686,7 +698,7 @@ DnsPageLayout compute_dns_layout(float width, float height) noexcept {
     // Explicit confirmation overlay.
     const float content_width = right - left;
     const float confirm_width = std::min(620.0f, content_width - 48.0f);
-    const float confirm_height = 246.0f;
+    const float confirm_height = 264.0f;
     const float confirm_left = left + (content_width - confirm_width) * 0.5f;
     const float confirm_top = body_top + (bottom - body_top - confirm_height) * 0.5f;
     page.confirmation_card =
@@ -741,30 +753,12 @@ DnsPageLayout compute_dns_layout(float width, float height) noexcept {
     page.benchmark_cancel_button =
         D2D1::RectF(page.benchmark_close_button.left - 8.0f - 106.0f, benchmark_top + 7.0f,
                     page.benchmark_close_button.left - 8.0f, benchmark_top + 33.0f);
+    page.benchmark_advanced_toggle =
+        D2D1::RectF(page.benchmark_cancel_button.left - 8.0f - 196.0f, benchmark_top + 7.0f,
+                    page.benchmark_cancel_button.left - 8.0f, benchmark_top + 33.0f);
 
-    const float settings_y = benchmark_top + 54.0f;
-    const std::array<float, 3> duration_widths{58.0f, 66.0f, 70.0f};
-    float duration_x = benchmark_left + 54.0f;
-    for (std::size_t i = 0; i < duration_widths.size(); ++i) {
-        page.benchmark_duration_buttons[i] =
-            D2D1::RectF(duration_x, settings_y, duration_x + duration_widths[i], settings_y + 28.0f);
-        duration_x += duration_widths[i] + 6.0f;
-    }
-    page.benchmark_custom_duration_field =
-        D2D1::RectF(benchmark_left + 266.0f, settings_y, benchmark_left + 360.0f, settings_y + 28.0f);
-    page.benchmark_icmp_toggle =
-        D2D1::RectF(benchmark_right - 136.0f, settings_y + 1.0f, benchmark_right, settings_y + 28.0f);
-    page.benchmark_concurrency_up =
-        D2D1::RectF(benchmark_right - 176.0f, settings_y + 1.0f, benchmark_right - 148.0f,
-                    settings_y + 28.0f);
-    page.benchmark_concurrency_value =
-        D2D1::RectF(benchmark_right - 214.0f, settings_y + 1.0f, benchmark_right - 182.0f,
-                    settings_y + 28.0f);
-    page.benchmark_concurrency_down =
-        D2D1::RectF(benchmark_right - 252.0f, settings_y + 1.0f, benchmark_right - 224.0f,
-                    settings_y + 28.0f);
-
-    const float benchmark_action_y = benchmark_top + 90.0f;
+    // Primary actions stay visible in the simplified view.
+    const float benchmark_action_y = benchmark_top + 44.0f;
     page.benchmark_test_all_button =
         D2D1::RectF(benchmark_left, benchmark_action_y, benchmark_left + 158.0f, benchmark_action_y + 30.0f);
     page.benchmark_test_selected_button =
@@ -773,11 +767,43 @@ DnsPageLayout compute_dns_layout(float width, float height) noexcept {
     page.benchmark_test_individual_button =
         D2D1::RectF(page.benchmark_test_selected_button.right + 8.0f, benchmark_action_y,
                     page.benchmark_test_selected_button.right + 198.0f, benchmark_action_y + 30.0f);
-    page.benchmark_progress =
-        D2D1::RectF(benchmark_left, benchmark_top + 168.0f, benchmark_right, benchmark_top + 175.0f);
 
+    // Technical controls live inside the optional Advanced Diagnostics section.
+    const float settings_y = benchmark_top + 86.0f;
+    const float stepper_top = settings_y + 1.0f;
+    const float stepper_bottom = settings_y + 28.0f;
+    const auto stepper = [&](float x, D2D1_RECT_F& down, D2D1_RECT_F& value, D2D1_RECT_F& up) {
+        down = D2D1::RectF(x, stepper_top, x + 26.0f, stepper_bottom);
+        value = D2D1::RectF(x + 28.0f, stepper_top, x + 62.0f, stepper_bottom);
+        up = D2D1::RectF(x + 64.0f, stepper_top, x + 90.0f, stepper_bottom);
+    };
+    stepper(benchmark_left + 82.0f, page.benchmark_queries_down, page.benchmark_queries_value,
+            page.benchmark_queries_up);
+    stepper(benchmark_left + 274.0f, page.benchmark_icmp_probes_down,
+            page.benchmark_icmp_probes_value, page.benchmark_icmp_probes_up);
+    stepper(benchmark_left + 462.0f, page.benchmark_concurrency_down,
+            page.benchmark_concurrency_value, page.benchmark_concurrency_up);
+    page.benchmark_icmp_toggle =
+        D2D1::RectF(benchmark_right - 132.0f, settings_y + 1.0f, benchmark_right, settings_y + 28.0f);
+    const float query_y = benchmark_top + 120.0f;
+    page.benchmark_query_field =
+        D2D1::RectF(benchmark_left + 104.0f, query_y, std::min(benchmark_left + 360.0f,
+                                                                benchmark_right - 196.0f),
+                    query_y + 24.0f);
+    page.benchmark_udp_toggle =
+        D2D1::RectF(benchmark_right - 146.0f, query_y + 1.0f, benchmark_right - 74.0f,
+                    query_y + 25.0f);
+    page.benchmark_tcp_toggle =
+        D2D1::RectF(benchmark_right - 72.0f, query_y + 1.0f, benchmark_right, query_y + 25.0f);
+    page.benchmark_progress =
+        D2D1::RectF(benchmark_left, benchmark_top + (benchmark_advanced_open ? 181.0f : 102.0f),
+                    benchmark_right, benchmark_top + (benchmark_advanced_open ? 188.0f : 109.0f));
+
+    page.benchmark_result_row_height =
+        benchmark_advanced_open ? 104.0f : 64.0f;
+    const float results_top_offset = benchmark_advanced_open ? 234.0f : 118.0f;
     page.benchmark_results_card =
-        D2D1::RectF(benchmark_left, benchmark_top + 222.0f, benchmark_right, bottom - 42.0f);
+        D2D1::RectF(benchmark_left, benchmark_top + results_top_offset, benchmark_right, bottom - 40.0f);
     const float results_top = page.benchmark_results_card.top;
     const float results_right = page.benchmark_results_card.right;
     page.benchmark_results_prev_button =
@@ -792,14 +818,14 @@ DnsPageLayout compute_dns_layout(float width, float height) noexcept {
     const float result_height = std::max(1.0f, page.benchmark_results_viewport.bottom -
                                                    page.benchmark_results_viewport.top);
     page.visible_benchmark_result_rows = std::clamp<std::size_t>(
-        static_cast<std::size_t>(result_height / kDnsBenchmarkResultRowHeight), 1,
+        static_cast<std::size_t>(result_height / page.benchmark_result_row_height), 1,
         dns_benchmark_max_visible_results);
     for (std::size_t i = 0; i < page.benchmark_result_rows.size(); ++i) {
         const float y = page.benchmark_results_viewport.top +
-                        static_cast<float>(i) * kDnsBenchmarkResultRowHeight;
+                        static_cast<float>(i) * page.benchmark_result_row_height;
         page.benchmark_result_rows[i] =
             D2D1::RectF(page.benchmark_results_viewport.left, y, page.benchmark_results_viewport.right,
-                        y + kDnsBenchmarkResultRowHeight - 4.0f);
+                        y + page.benchmark_result_row_height - 4.0f);
     }
     page.benchmark_results_scrollbar_track =
         D2D1::RectF(results_right - 10.0f, results_top + 32.0f, results_right - 4.0f,
@@ -3551,6 +3577,7 @@ void draw_dns_benchmark_view(ID2D1RenderTarget* target, ID2D1SolidColorBrush* br
                              IDWriteTextFormat* input_format, const DnsPageLayout& page,
                              const DnsUiState& state, DashboardControl hot, DashboardControl pressed) {
     const DnsBenchmarkUiState& benchmark = state.benchmark;
+    const bool advanced = benchmark.advanced_open;
     const D2D1_RECT_F panel = page.benchmark_panel;
     const float left = panel.left + 16.0f;
     const float right = panel.right - 16.0f;
@@ -3562,11 +3589,17 @@ void draw_dns_benchmark_view(ID2D1RenderTarget* target, ID2D1SolidColorBrush* br
 
     draw_card(target, brush, panel, kCardBg, pal().focus_ring, 12.0f);
     draw_text(target, brush, section_format, L"DNS BENCHMARK",
-              D2D1::RectF(left, top + 9.0f, page.benchmark_cancel_button.left - 12.0f, top + 29.0f),
+              D2D1::RectF(left, top + 9.0f, page.benchmark_advanced_toggle.left - 12.0f, top + 29.0f),
               kText);
     draw_text(target, brush, small_left,
-              L"Direct DNS to literal servers · optional ICMP echo · no adapter changes or elevation",
-              D2D1::RectF(left, top + 32.0f, right, top + 48.0f), kTextSecondary);
+              L"ICMP Ping and DNS results per literal server \u00B7 no adapter changes",
+              D2D1::RectF(left, top + 31.0f, page.benchmark_advanced_toggle.left - 12.0f, top + 47.0f),
+              kTextSecondary);
+    draw_button(target, brush, button_format, page.benchmark_advanced_toggle,
+                advanced ? L"Hide Advanced Diagnostics" : L"Advanced Diagnostics", true,
+                hot == DashboardControl::DnsBenchmarkAdvancedToggle,
+                pressed == DashboardControl::DnsBenchmarkAdvancedToggle, kCardBgDark, kBorder,
+                kBluePressed);
     draw_button(target, brush, button_format, page.benchmark_cancel_button,
                 benchmark.stopping ? L"Cancelling..." : L"Cancel run",
                 benchmark.running && !benchmark.stopping, hot == DashboardControl::DnsBenchmarkCancel,
@@ -3574,44 +3607,6 @@ void draw_dns_benchmark_view(ID2D1RenderTarget* target, ID2D1SolidColorBrush* br
     draw_button(target, brush, button_format, page.benchmark_close_button, L"Close", true,
                 hot == DashboardControl::DnsBenchmarkClose,
                 pressed == DashboardControl::DnsBenchmarkClose, kCardBgDark, kBorder, kBluePressed);
-
-    const float settings_y = top + 54.0f;
-    draw_text(target, brush, small_bold_left, L"Duration",
-              D2D1::RectF(left, settings_y + 5.0f, left + 50.0f, settings_y + 24.0f), kTextMuted);
-    const std::array<const wchar_t*, 3> duration_labels{L"5 sec", L"10 sec", L"Custom"};
-    const std::array<DashboardControl, 3> duration_controls{
-        DashboardControl::DnsBenchmarkDuration5, DashboardControl::DnsBenchmarkDuration10,
-        DashboardControl::DnsBenchmarkDurationCustom};
-    for (std::size_t i = 0; i < duration_labels.size(); ++i) {
-        const bool selected = static_cast<std::size_t>(benchmark.duration_preset) == i;
-        draw_button(target, brush, button_format, page.benchmark_duration_buttons[i], duration_labels[i],
-                    editable, hot == duration_controls[i], pressed == duration_controls[i],
-                    selected ? kBlue : kCardBgDark, selected ? kBlueHover : kBorder, kBluePressed);
-    }
-    const bool custom_selected = benchmark.duration_preset == DnsBenchmarkDurationPreset::Custom;
-    draw_input(target, brush, input_format, page.benchmark_custom_duration_field,
-               benchmark.custom_duration_text, L"2000-60000", benchmark.custom_duration_focus,
-               editable && custom_selected);
-    draw_text(target, brush, small_left, L"ms",
-              D2D1::RectF(left + 366.0f, settings_y + 5.0f, left + 392.0f, settings_y + 24.0f),
-              kTextMuted);
-    draw_text(target, brush, small_bold_left, L"Concurrency",
-              D2D1::RectF(right - 342.0f, settings_y + 5.0f, right - 260.0f, settings_y + 24.0f),
-              kTextMuted);
-    draw_button(target, brush, button_format, page.benchmark_concurrency_down, L"-",
-                editable && benchmark.concurrency > dns_benchmark_min_concurrency,
-                hot == DashboardControl::DnsBenchmarkConcurrencyDown,
-                pressed == DashboardControl::DnsBenchmarkConcurrencyDown, kCardBgDark, kBorder,
-                kBluePressed);
-    draw_input(target, brush, input_format, page.benchmark_concurrency_value,
-               std::to_wstring(benchmark.concurrency), L"1-8", false, editable);
-    draw_button(target, brush, button_format, page.benchmark_concurrency_up, L"+",
-                editable && benchmark.concurrency < dns_benchmark_max_concurrency,
-                hot == DashboardControl::DnsBenchmarkConcurrencyUp,
-                pressed == DashboardControl::DnsBenchmarkConcurrencyUp, kCardBgDark, kBorder,
-                kBluePressed);
-    draw_checkbox(target, brush, small_left, page.benchmark_icmp_toggle, L"ICMP (IPv4)",
-                  benchmark.icmp_enabled, editable, hot == DashboardControl::DnsBenchmarkIcmpToggle);
 
     draw_button(target, brush, button_format, page.benchmark_test_all_button, L"Test All DNS",
                 editable && benchmark.catalog_available, hot == DashboardControl::DnsBenchmarkTestAll,
@@ -3627,62 +3622,149 @@ void draw_dns_benchmark_view(ID2D1RenderTarget* target, ID2D1SolidColorBrush* br
                 pressed == DashboardControl::DnsBenchmarkTestIndividual, kCardBgDark, kBorder,
                 kBluePressed);
 
-    std::wstring context;
-    UINT32 context_color = kTextMuted;
-    if (!benchmark.error.empty()) {
-        context = benchmark.error;
-        context_color = pal().danger_text;
-    } else if (!benchmark.notice.empty()) {
-        context = benchmark.notice;
-        context_color = kOrange;
-    } else if (benchmark.has_snapshot) {
-        context = benchmark.run_description;
-        if (benchmark.has_individual_selection && benchmark.scope != DnsBenchmarkScope::Individual) {
-            context += L" · last individual row: " + benchmark.individual_label;
-        }
-    } else if (benchmark.has_individual_selection) {
-        context = L"Individual row: " + benchmark.individual_label + L" · " +
-                  std::to_wstring(benchmark.individual_targets.size()) + L" literal servers.";
-    } else {
-        context = L"All catalog ignores filters. Selected uses literal catalog/static servers.";
-    }
-    draw_text(target, brush, small_left, context,
-              D2D1::RectF(left, top + 124.0f, right, top + 143.0f), context_color);
+    if (advanced) {
+        const float settings_y = top + 86.0f;
+        const auto draw_stepper = [&](const D2D1_RECT_F& down, const D2D1_RECT_F& value,
+                                      const D2D1_RECT_F& up, std::size_t current, std::size_t minimum,
+                                      std::size_t maximum, DashboardControl down_control,
+                                      DashboardControl up_control) {
+            draw_button(target, brush, button_format, down, L"-", editable && current > minimum,
+                        hot == down_control, pressed == down_control, kCardBgDark, kBorder,
+                        kBluePressed);
+            draw_input(target, brush, input_format, value, std::to_wstring(current), L"", false,
+                       editable);
+            draw_button(target, brush, button_format, up, L"+", editable && current < maximum,
+                        hot == up_control, pressed == up_control, kCardBgDark, kBorder, kBluePressed);
+        };
+        draw_text(target, brush, small_bold_left, L"DNS queries",
+                  D2D1::RectF(left, settings_y + 5.0f, left + 78.0f, settings_y + 24.0f), kTextMuted);
+        draw_stepper(page.benchmark_queries_down, page.benchmark_queries_value,
+                     page.benchmark_queries_up, benchmark.dns_queries_per_server,
+                     dns_benchmark_min_queries_per_server, dns_benchmark_max_queries_per_server,
+                     DashboardControl::DnsBenchmarkQueriesDown, DashboardControl::DnsBenchmarkQueriesUp);
+        draw_text(target, brush, small_bold_left, L"ICMP probes",
+                  D2D1::RectF(left + 192.0f, settings_y + 5.0f, left + 270.0f, settings_y + 24.0f),
+                  kTextMuted);
+        draw_stepper(page.benchmark_icmp_probes_down, page.benchmark_icmp_probes_value,
+                     page.benchmark_icmp_probes_up, benchmark.icmp_probes_per_server,
+                     dns_benchmark_min_icmp_probes_per_server,
+                     dns_benchmark_max_icmp_probes_per_server,
+                     DashboardControl::DnsBenchmarkIcmpProbesDown,
+                     DashboardControl::DnsBenchmarkIcmpProbesUp);
+        draw_text(target, brush, small_bold_left, L"Concurrency",
+                  D2D1::RectF(left + 382.0f, settings_y + 5.0f, left + 456.0f, settings_y + 24.0f),
+                  kTextMuted);
+        draw_stepper(page.benchmark_concurrency_down, page.benchmark_concurrency_value,
+                     page.benchmark_concurrency_up, benchmark.concurrency,
+                     dns_benchmark_min_concurrency, dns_benchmark_max_concurrency,
+                     DashboardControl::DnsBenchmarkConcurrencyDown,
+                     DashboardControl::DnsBenchmarkConcurrencyUp);
+        draw_checkbox(target, brush, small_left, page.benchmark_icmp_toggle, L"ICMP (IPv4/6)",
+                      benchmark.icmp_enabled, editable, hot == DashboardControl::DnsBenchmarkIcmpToggle);
 
-    std::wstring progress_text = L"Ready · no benchmark has been started.";
-    UINT32 progress_color = kTextSecondary;
-    if (benchmark.has_snapshot) {
-        switch (benchmark.snapshot.status) {
-        case DnsBenchmarkStatus::Running: progress_text = L"Running"; progress_color = pal().info; break;
-        case DnsBenchmarkStatus::Completed: progress_text = L"Completed"; progress_color = kGreen; break;
-        case DnsBenchmarkStatus::Cancelled: progress_text = L"Cancelled · partial results retained"; progress_color = kOrange; break;
-        case DnsBenchmarkStatus::Failed: progress_text = L"Benchmark failed"; progress_color = pal().danger_text; break;
-        case DnsBenchmarkStatus::Idle: break;
+        draw_text(target, brush, small_bold_left, L"Query hostname",
+                  D2D1::RectF(left, top + 124.0f, page.benchmark_query_field.left - 8.0f, top + 140.0f),
+                  kTextMuted);
+        draw_input(target, brush, input_format, page.benchmark_query_field, benchmark.query_name,
+                   L"example.com", editable && benchmark.query_focus, editable);
+        draw_checkbox(target, brush, small_left, page.benchmark_udp_toggle, L"UDP/53",
+                      benchmark.udp_enabled, editable, hot == DashboardControl::DnsBenchmarkUdpToggle);
+        draw_checkbox(target, brush, small_left, page.benchmark_tcp_toggle, L"TCP/53",
+                      benchmark.tcp_enabled, editable, hot == DashboardControl::DnsBenchmarkTcpToggle);
+
+        std::wstring context;
+        UINT32 context_color = kTextMuted;
+        if (!benchmark.error.empty()) {
+            context = benchmark.error;
+            context_color = pal().danger_text;
+        } else if (!benchmark.notice.empty()) {
+            context = benchmark.notice;
+            context_color = kOrange;
+        } else if (benchmark.has_snapshot) {
+            context = benchmark.run_description;
+            if (benchmark.has_individual_selection && benchmark.scope != DnsBenchmarkScope::Individual) {
+                context += L" \u00B7 last individual row: " + benchmark.individual_label;
+            }
+        } else if (benchmark.has_individual_selection) {
+            context = L"Individual row: " + benchmark.individual_label + L" \u00B7 " +
+                      std::to_wstring(benchmark.individual_targets.size()) + L" literal servers.";
+        } else {
+            context = L"All catalog ignores filters. Selected uses literal catalog/static servers.";
         }
-        if (benchmark.stopping) {
-            progress_text = L"Cancelling · waiting for pending queries to stop";
-            progress_color = kOrange;
-        }
-        if (!benchmark.run_description.empty()) progress_text += L" · " + benchmark.run_description;
-        if (benchmark.snapshot.plan.duration.count() > 0) {
-            const double elapsed = static_cast<double>(benchmark.snapshot.elapsed.count()) / 1000.0;
-            const double duration = static_cast<double>(benchmark.snapshot.plan.duration.count()) / 1000.0;
-            progress_text += L" · " + dns_benchmark_number(elapsed) + L" / " +
-                             dns_benchmark_number(duration) + L" s · " +
+        draw_text(target, brush, small_left, context,
+                  D2D1::RectF(left, top + 148.0f, right, top + 164.0f), context_color);
+
+        std::wstring progress_text = L"Ready \u00B7 no benchmark has been started.";
+        UINT32 progress_color = kTextSecondary;
+        if (benchmark.has_snapshot) {
+            switch (benchmark.snapshot.status) {
+            case DnsBenchmarkStatus::Running: progress_text = L"Running"; progress_color = pal().info; break;
+            case DnsBenchmarkStatus::Completed: progress_text = L"Completed"; progress_color = kGreen; break;
+            case DnsBenchmarkStatus::Cancelled: progress_text = L"Cancelled \u00B7 partial results retained"; progress_color = kOrange; break;
+            case DnsBenchmarkStatus::Failed: progress_text = L"Benchmark failed"; progress_color = pal().danger_text; break;
+            case DnsBenchmarkStatus::Idle: break;
+            }
+            if (benchmark.stopping) {
+                progress_text = L"Cancelling \u00B7 waiting for pending queries to stop";
+                progress_color = kOrange;
+            }
+            progress_text += L" \u00B7 " + dns_benchmark_request_progress_text(benchmark.snapshot);
+            progress_text += L" \u00B7 " +
                              std::to_wstring(static_cast<unsigned int>(
                                  std::clamp(benchmark.snapshot.progress, 0.0, 1.0) * 100.0)) +
                              L"%";
+            if (!benchmark.run_description.empty()) progress_text += L" \u00B7 " + benchmark.run_description;
+            if (!benchmark.snapshot.error.empty()) {
+                progress_text += L" \u00B7 " + widen(benchmark.snapshot.error);
+                progress_color = pal().danger_text;
+            }
         }
-        if (!benchmark.snapshot.error.empty()) {
-            progress_text += L" · " + widen(benchmark.snapshot.error);
-            progress_color = pal().danger_text;
+        draw_text(target, brush, small_bold_left, progress_text,
+                  D2D1::RectF(left, top + 164.0f, right, top + 180.0f), progress_color);
+    } else {
+        std::wstring simple_status;
+        UINT32 simple_color = kTextSecondary;
+        if (!benchmark.error.empty()) {
+            simple_status = benchmark.error;
+            simple_color = pal().danger_text;
+        } else if (!benchmark.notice.empty()) {
+            simple_status = benchmark.notice;
+            simple_color = kOrange;
+        } else if (benchmark.has_snapshot) {
+            switch (benchmark.snapshot.status) {
+            case DnsBenchmarkStatus::Running: simple_status = L"Testing servers..."; simple_color = pal().info; break;
+            case DnsBenchmarkStatus::Completed: simple_status = L"Benchmark completed"; simple_color = kGreen; break;
+            case DnsBenchmarkStatus::Cancelled: simple_status = L"Cancelled \u00B7 partial results retained"; simple_color = kOrange; break;
+            case DnsBenchmarkStatus::Failed: simple_status = L"Benchmark failed"; simple_color = pal().danger_text; break;
+            case DnsBenchmarkStatus::Idle: break;
+            }
+            if (benchmark.stopping) {
+                simple_status = L"Cancelling...";
+                simple_color = kOrange;
+            }
+            if (!simple_status.empty()) simple_status += L" \u00B7 ";
+            simple_status += std::to_wstring(benchmark.snapshot.targets.size()) + L" servers \u00B7 " +
+                             std::to_wstring(benchmark.snapshot.completed_requests) + L"/" +
+                             std::to_wstring(benchmark.snapshot.expected_requests) + L" requests";
+            if (!benchmark.snapshot.error.empty()) {
+                simple_status = widen(benchmark.snapshot.error);
+                simple_color = pal().danger_text;
+            }
+        } else if (benchmark.has_individual_selection) {
+            simple_status = L"Ready \u00B7 " + benchmark.individual_label + L" (" +
+                            std::to_wstring(benchmark.individual_targets.size()) +
+                            L" literal servers). Choose a test above.";
+        } else {
+            simple_status = L"Ready \u00B7 choose a test above to measure ICMP Ping and DNS per server.";
         }
+        draw_text(target, brush, small_bold_left, simple_status,
+                  D2D1::RectF(left, top + 82.0f, right, top + 98.0f), simple_color);
     }
-    draw_text(target, brush, small_bold_left, progress_text,
-              D2D1::RectF(left, top + 148.0f, right, top + 165.0f), progress_color);
+
     brush->SetColor(color(kDisabledBg));
     target->FillRoundedRectangle(D2D1::RoundedRect(page.benchmark_progress, 3.0f, 3.0f), brush);
-    const float progress = benchmark.has_snapshot ? clamp01(static_cast<float>(benchmark.snapshot.progress)) : 0.0f;
+    const float progress =
+        benchmark.has_snapshot ? clamp01(static_cast<float>(benchmark.snapshot.progress)) : 0.0f;
     if (progress > 0.0f) {
         D2D1_RECT_F fill = page.benchmark_progress;
         fill.right = fill.left + (fill.right - fill.left) * progress;
@@ -3690,29 +3772,50 @@ void draw_dns_benchmark_view(ID2D1RenderTarget* target, ID2D1SolidColorBrush* br
         target->FillRoundedRectangle(D2D1::RoundedRect(fill, 3.0f, 3.0f), brush);
     }
 
-    const DnsBenchmarkComparisonUi comparison = dns_benchmark_comparative_summary(benchmark.snapshot);
-    std::wstring comparison_text =
-        L"Completed " + std::to_wstring(comparison.completed_targets) + L"/" +
-        std::to_wstring(comparison.total_targets) + L" · Best DNS avg " +
-        dns_benchmark_latency_text(comparison.best_dns_response_ms) + L" · Average DNS " +
-        dns_benchmark_latency_text(comparison.average_dns_response_ms);
-    if (!comparison.best_target_label.empty()) comparison_text += L" (" + comparison.best_target_label + L")";
-    draw_text(target, brush, small_bold_left, comparison_text,
-              D2D1::RectF(left, top + 182.0f, right, top + 199.0f), kText);
-    const std::wstring failure_text =
-        L"DNS across completed targets: success " + std::to_wstring(comparison.dns_successful_queries) +
-        L" · failed " + std::to_wstring(comparison.dns_failed_queries) + L" · failure " +
-        dns_benchmark_number(comparison.dns_successful_queries + comparison.dns_failed_queries > 0
-                                 ? comparison.dns_failure_percent
-                                 : -1.0) +
-        L"%";
-    draw_text(target, brush, small_left, failure_text,
-              D2D1::RectF(left, top + 199.0f, right, top + 216.0f), kTextSecondary);
+    if (advanced) {
+        const DnsBenchmarkComparisonUi comparison = dns_benchmark_comparative_summary(benchmark.snapshot);
+        const bool udp_enabled = benchmark.snapshot.plan.udp_enabled;
+        const bool tcp_enabled = benchmark.snapshot.plan.tcp_enabled;
+        const auto summary_latency = [](bool enabled, const std::optional<double>& value) {
+            return enabled ? dns_benchmark_latency_text(value) : std::wstring(L"Disabled");
+        };
+        const std::wstring comparison_text =
+            L"Completed " + std::to_wstring(comparison.completed_targets) + L"/" +
+            std::to_wstring(comparison.total_targets) + L" \u00B7 UDP best " +
+            summary_latency(udp_enabled, comparison.best_dns_response_ms) + L" \u00B7 UDP avg " +
+            summary_latency(udp_enabled, comparison.average_dns_response_ms) + L" \u00B7 TCP best " +
+            summary_latency(tcp_enabled, comparison.best_tcp_response_ms) + L" \u00B7 TCP avg " +
+            summary_latency(tcp_enabled, comparison.average_tcp_response_ms);
+        draw_text(target, brush, small_bold_left, comparison_text,
+                  D2D1::RectF(left, top + 192.0f, right, top + 208.0f), kText);
+        const std::wstring failure_text =
+            dns_benchmark_transport_summary_text(
+                L"UDP/53", udp_enabled, comparison.dns_successful_queries,
+                comparison.dns_failed_queries, comparison.dns_unsupported_queries,
+                comparison.dns_failure_percent) +
+            L" \u00B7 " +
+            dns_benchmark_transport_summary_text(
+                L"TCP/53", tcp_enabled, comparison.tcp_successful_queries,
+                comparison.tcp_failed_queries, comparison.tcp_unsupported_queries,
+                comparison.tcp_failure_percent);
+        draw_text(target, brush, small_left, failure_text,
+                  D2D1::RectF(left, top + 209.0f, right, top + 225.0f), kTextSecondary);
+    }
 
     const DnsScrollInfo scroll = dns_benchmark_scroll_info_from_layout(page, state);
     draw_card(target, brush, page.benchmark_results_card, kCardBgDark, kBorder, 8.0f);
-    draw_text(target, brush, small_bold_left,
-              L"PER-TARGET RESULTS · DNS / ICMP (" + std::to_wstring(benchmark.snapshot.targets.size()) + L")",
+    std::wstring results_title;
+    if (advanced) {
+        results_title = L"PER-TARGET RESULTS \u00B7 UDP/TCP DNS & ICMP (" +
+                        std::to_wstring(benchmark.snapshot.targets.size()) + L")";
+        if (benchmark.has_snapshot && !benchmark.snapshot.plan.query_name.empty()) {
+            results_title += L" \u00B7 query " + widen(benchmark.snapshot.plan.query_name);
+        }
+    } else {
+        results_title = L"SERVER PING RESULTS (" +
+                        std::to_wstring(benchmark.snapshot.targets.size()) + L")";
+    }
+    draw_text(target, brush, small_bold_left, results_title,
               D2D1::RectF(page.benchmark_results_card.left + 10.0f,
                            page.benchmark_results_card.top + 7.0f,
                            page.benchmark_results_prev_button.left - 8.0f,
@@ -3733,7 +3836,7 @@ void draw_dns_benchmark_view(ID2D1RenderTarget* target, ID2D1SolidColorBrush* br
                               scroll.viewport.right - 8.0f, scroll.viewport.top + 28.0f),
                   kText);
         draw_text(target, brush, wrap_format,
-                  L"Opening this panel does not send network tests. Choose Test All DNS, Test Selected DNS, or a catalog row's Test button.",
+                  L"Opening this panel does not send network tests. Choose Test All DNS, Test Selected DNS, or a catalog row's Test button. Each server's Ping status uses real ICMP echo replies only.",
                   D2D1::RectF(scroll.viewport.left + 8.0f, scroll.viewport.top + 31.0f,
                               scroll.viewport.right - 8.0f, scroll.viewport.bottom - 2.0f),
                   kTextMuted);
@@ -3751,55 +3854,103 @@ void draw_dns_benchmark_view(ID2D1RenderTarget* target, ID2D1SolidColorBrush* br
             std::wstring label = widen(metrics.target.label.empty() ? metrics.target.server_address
                                                                      : metrics.target.label);
             if (metrics.target.label == metrics.target.server_address) label = L"DNS server";
-            const std::wstring address = widen(metrics.target.server_address) + L" · " +
+            const std::wstring address = widen(metrics.target.server_address) + L" \u00B7 " +
                                          (metrics.target.protocol == DnsProtocol::Ipv6 ? L"IPv6" : L"IPv4");
-            std::wstring status = L"Incomplete";
-            UINT32 status_color = kTextMuted;
-            if (benchmark.stopping) {
-                status = L"Cancelling";
-                status_color = kOrange;
-            } else if (metrics.cancelled && !metrics.completed) {
-                status = L"Cancelled";
-                status_color = kOrange;
-            } else if (metrics.completed && metrics.cancelled) {
-                status = L"Completed · cancelled sample";
-                status_color = kOrange;
-            } else if (metrics.completed) {
-                status = L"Completed";
-                status_color = kGreen;
-            } else if (benchmark.snapshot.status == DnsBenchmarkStatus::Running) {
-                status = L"Testing / queued";
-                status_color = pal().info;
+            if (!advanced) {
+                const DnsBenchmarkPingStatusUi ping =
+                    dns_benchmark_ping_status(metrics, benchmark.snapshot, benchmark.stopping);
+                UINT32 ping_color = kTextMuted;
+                switch (ping.kind) {
+                case DnsBenchmarkPingStatusUi::Kind::Reachable: ping_color = kGreen; break;
+                case DnsBenchmarkPingStatusUi::Kind::NoReply:
+                case DnsBenchmarkPingStatusUi::Kind::Cancelled: ping_color = kOrange; break;
+                case DnsBenchmarkPingStatusUi::Kind::Testing: ping_color = pal().info; break;
+                case DnsBenchmarkPingStatusUi::Kind::Disabled:
+                case DnsBenchmarkPingStatusUi::Kind::NotTested:
+                case DnsBenchmarkPingStatusUi::Kind::Unavailable: ping_color = kTextMuted; break;
+                }
+                draw_text(target, brush, small_bold_left, label,
+                          D2D1::RectF(row.left + 10.0f, row.top + 6.0f, row.left + 200.0f,
+                                      row.top + 24.0f),
+                          kText);
+                draw_text(target, brush, small_left, address,
+                          D2D1::RectF(row.left + 206.0f, row.top + 6.0f, row.right - 190.0f,
+                                      row.top + 24.0f),
+                          kTextSecondary);
+                draw_text(target, brush, small_right, L"Ping: " + ping.status,
+                          D2D1::RectF(row.right - 182.0f, row.top + 6.0f, row.right - 8.0f,
+                                      row.top + 24.0f),
+                          ping_color);
+                const std::wstring ping_metrics =
+                    L"Latest RTT " + ping.latest + L"  \u00B7  Avg RTT " + ping.average +
+                    L"  \u00B7  Jitter " + ping.jitter + L"  \u00B7  Loss " + ping.loss;
+                draw_text(target, brush, small_left, ping_metrics,
+                          D2D1::RectF(row.left + 10.0f, row.top + 29.0f, row.right - 8.0f,
+                                      row.top + 47.0f),
+                          kTextSecondary);
+                continue;
             }
+            const DnsBenchmarkTargetStatusUi target_status =
+                dns_benchmark_target_status(metrics, benchmark.snapshot, benchmark.stopping);
+            UINT32 status_color = kTextMuted;
+            switch (target_status.kind) {
+            case DnsBenchmarkTargetStatusUi::Kind::Completed: status_color = kGreen; break;
+            case DnsBenchmarkTargetStatusUi::Kind::Unsupported: status_color = kOrange; break;
+            case DnsBenchmarkTargetStatusUi::Kind::Cancelled: status_color = kOrange; break;
+            case DnsBenchmarkTargetStatusUi::Kind::Running: status_color = pal().info; break;
+            case DnsBenchmarkTargetStatusUi::Kind::Failed: status_color = pal().danger_text; break;
+            case DnsBenchmarkTargetStatusUi::Kind::NotTested: status_color = kTextMuted; break;
+            }
+            const std::wstring request_progress =
+                address + L" \u00B7 " + std::to_wstring(metrics.attempted_requests) +
+                L" attempted \u00B7 " + std::to_wstring(metrics.completed_requests) + L"/" +
+                std::to_wstring(metrics.expected_requests) + L" requests completed";
             draw_text(target, brush, small_bold_left, label,
                       D2D1::RectF(row.left + 10.0f, row.top + 2.0f, row.left + 190.0f, row.top + 19.0f),
                       kText);
-            draw_text(target, brush, small_left, address,
-                      D2D1::RectF(row.left + 198.0f, row.top + 2.0f, row.right - 132.0f, row.top + 19.0f),
+            draw_text(target, brush, small_left, request_progress,
+                      D2D1::RectF(row.left + 198.0f, row.top + 2.0f, row.right - 182.0f, row.top + 19.0f),
                       kTextSecondary);
-            draw_text(target, brush, small_right, status,
-                      D2D1::RectF(row.right - 126.0f, row.top + 2.0f, row.right - 6.0f, row.top + 19.0f),
+            draw_text(target, brush, small_right, target_status.text,
+                      D2D1::RectF(row.right - 176.0f, row.top + 2.0f, row.right - 6.0f, row.top + 19.0f),
                       status_color);
-            draw_text(target, brush, small_left, dns_benchmark_dns_metrics_text(metrics.dns),
+            draw_text(target, brush, small_left,
+                      dns_benchmark_dns_metrics_text(metrics.dns, L"UDP/53",
+                                                     benchmark.snapshot.plan.udp_enabled),
                       D2D1::RectF(row.left + 10.0f, row.top + 20.0f, row.right - 6.0f, row.top + 36.0f),
                       metrics.dns.failed_queries > 0 ? pal().danger_text : kTextSecondary);
-            const bool icmp_unsupported =
-                metrics.icmp.unsupported > 0 || metrics.target.protocol == DnsProtocol::Ipv6;
             draw_text(target, brush, small_left,
-                      dns_benchmark_icmp_metrics_text(metrics.icmp, metrics.target.protocol,
+                      dns_benchmark_dns_metrics_text(metrics.tcp, L"TCP/53",
+                                                     benchmark.snapshot.plan.tcp_enabled),
+                      D2D1::RectF(row.left + 10.0f, row.top + 37.0f, row.right - 6.0f, row.top + 53.0f),
+                      metrics.tcp.failed_queries > 0 ? pal().danger_text : kTextSecondary);
+            const bool icmp_attention =
+                benchmark.snapshot.plan.icmp_enabled &&
+                (metrics.icmp.lost > 0 || metrics.icmp.unsupported > 0 ||
+                 metrics.icmp.access_denied > 0 || metrics.icmp.not_sent > 0);
+            draw_text(target, brush, small_left,
+                      dns_benchmark_icmp_metrics_text(metrics.icmp,
                                                      benchmark.snapshot.plan.icmp_enabled),
-                      D2D1::RectF(row.left + 10.0f, row.top + 38.0f, row.right - 6.0f, row.top + 54.0f),
-                      icmp_unsupported || metrics.icmp.lost > 0 ? kOrange : kTextSecondary);
+                      D2D1::RectF(row.left + 10.0f, row.top + 54.0f, row.right - 6.0f, row.top + 70.0f),
+                      icmp_attention ? kOrange : kTextSecondary);
             std::wstring errors;
-            if (!metrics.dns.last_error.empty()) errors = L"DNS last error: " + widen(metrics.dns.last_error);
+            if (!metrics.dns.last_error.empty()) {
+                errors = L"UDP/53 last error: " + widen(metrics.dns.last_error);
+            }
+            if (!metrics.tcp.last_error.empty()) {
+                if (!errors.empty()) errors += L" \u00B7 ";
+                errors += L"TCP/53 last error: " + widen(metrics.tcp.last_error);
+            }
             if (!metrics.icmp.last_error.empty()) {
-                if (!errors.empty()) errors += L" · ";
+                if (!errors.empty()) errors += L" \u00B7 ";
                 errors += L"ICMP last error: " + widen(metrics.icmp.last_error);
             }
             if (!errors.empty()) {
                 draw_text(target, brush, small_left, errors,
-                          D2D1::RectF(row.left + 10.0f, row.top + 55.0f, row.right - 6.0f, row.bottom - 1.0f),
-                          metrics.dns.failed_queries > 0 ? pal().danger_text : kOrange);
+                          D2D1::RectF(row.left + 10.0f, row.top + 71.0f, row.right - 6.0f, row.bottom - 1.0f),
+                          metrics.dns.failed_queries > 0 || metrics.tcp.failed_queries > 0
+                              ? pal().danger_text
+                              : kOrange);
             }
         }
         brush->SetColor(color(pal().divider));
@@ -3808,13 +3959,28 @@ void draw_dns_benchmark_view(ID2D1RenderTarget* target, ID2D1SolidColorBrush* br
         target->FillRoundedRectangle(D2D1::RoundedRect(scroll.thumb, 3.0f, 3.0f), brush);
     }
 
-    draw_text(target, brush, small_left,
-              L"Query example.com (1 s timeout) · no system resolver, DNS changes, or elevation.",
-              D2D1::RectF(left, panel.bottom - 31.0f, right - 170.0f, panel.bottom - 10.0f),
-              kTextMuted);
-    draw_text(target, brush, small_right, L"IPv6 ICMP: Unsupported",
-              D2D1::RectF(right - 166.0f, panel.bottom - 31.0f, right, panel.bottom - 10.0f),
-              kOrange);
+    if (advanced) {
+        std::wstring footer_query = benchmark.query_name.empty() ? L"example.com" : benchmark.query_name;
+        if (benchmark.has_snapshot && !benchmark.snapshot.plan.query_name.empty()) {
+            footer_query = widen(benchmark.snapshot.plan.query_name);
+        }
+        draw_text(target, brush, small_left,
+                  footer_query +
+                      L" query per server \u00B7 1 s per-request timeout \u00B7 no global duration cutoff \u00B7 no system resolver or elevation.",
+                  D2D1::RectF(left, panel.bottom - 29.0f, right - 250.0f, panel.bottom - 9.0f),
+                  kTextMuted);
+        draw_text(target, brush, small_right, L"Blocked/unsupported ICMP is never counted as loss",
+                  D2D1::RectF(right - 244.0f, panel.bottom - 29.0f, right, panel.bottom - 9.0f),
+                  kTextMuted);
+    } else {
+        draw_text(target, brush, small_left,
+                  L"Green Ping = real ICMP echo reply \u00B7 DNS failures never make Ping red \u00B7 RTT is ICMP time, not DNS time",
+                  D2D1::RectF(left, panel.bottom - 29.0f, right - 236.0f, panel.bottom - 9.0f),
+                  kTextMuted);
+        draw_text(target, brush, small_right, L"Unsupported ICMP = Unavailable, not loss",
+                  D2D1::RectF(right - 230.0f, panel.bottom - 29.0f, right, panel.bottom - 9.0f),
+                  kTextMuted);
+    }
 }
 
 void draw_dns_view(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, IDWriteFactory* factory,
@@ -4123,6 +4289,12 @@ void draw_dns_view(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, IDWri
                         hot == DashboardControl::DnsCatalogTest && hot_index == first + row,
                         pressed == DashboardControl::DnsCatalogTest && pressed_index == first + row,
                         kCardBgDark, kBorder, kBluePressed);
+            const bool can_apply = controls_enabled && !state.flush_busy && dns_has_adapter(state);
+            draw_button(target, brush, button_format, page.catalog_apply_buttons[row], L"Apply DNS",
+                        can_apply,
+                        hot == DashboardControl::DnsCatalogApply && hot_index == first + row,
+                        pressed == DashboardControl::DnsCatalogApply && pressed_index == first + row,
+                        kCardBgDark, kBorder, kBluePressed);
             std::wstring meta = entry.protocol + L" \u00B7 " + entry.category;
             if (entry.built_in) {
                 meta += entry.overridden ? L" \u00B7 built-in (edited) \u00B7 unverified"
@@ -4132,8 +4304,8 @@ void draw_dns_view(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, IDWri
             }
             if (entry.warning) meta += L" \u00B7 PRIVATE / NON-GLOBAL";
             draw_text(target, brush, small_left, meta,
-                      D2D1::RectF(rect.left + 10.0f, rect.top + 25.0f, rect.right - 8.0f,
-                                  rect.bottom - 2.0f),
+                      D2D1::RectF(rect.left + 10.0f, rect.top + 25.0f,
+                                  page.catalog_test_buttons[row].left - 6.0f, rect.bottom - 2.0f),
                       entry.warning ? kOrange : kTextMuted);
         }
         brush->SetColor(color(pal().divider));
@@ -4190,29 +4362,38 @@ void draw_dns_view(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, IDWri
                   kTextSecondary);
         const auto& confirm = state.confirmation;
         draw_text(target, brush, small_bold_left, L"Adapter: " + confirm.adapter_name,
-                  D2D1::RectF(left, page.confirmation_card.top + 42.0f, right,
-                              page.confirmation_card.top + 60.0f),
+                  D2D1::RectF(left, page.confirmation_card.top + 40.0f, right,
+                              page.confirmation_card.top + 58.0f),
                   kText);
+        if (!confirm.provider.empty()) {
+            draw_text(target, brush, small_left, L"Provider: " + confirm.provider,
+                      D2D1::RectF(left, page.confirmation_card.top + 62.0f, right,
+                                  page.confirmation_card.top + 80.0f),
+                      kTextSecondary);
+        }
+        const float line = confirm.provider.empty() ? 62.0f : 84.0f;
         draw_text(target, brush, small_left, L"Protocol: " + confirm.protocols,
-                  D2D1::RectF(left, page.confirmation_card.top + 64.0f, right,
-                              page.confirmation_card.top + 82.0f),
+                  D2D1::RectF(left, page.confirmation_card.top + line, right,
+                              page.confirmation_card.top + line + 18.0f),
                   kTextSecondary);
         draw_text(target, brush, small_left, L"New DNS: " + confirm.new_servers,
-                  D2D1::RectF(left, page.confirmation_card.top + 86.0f, right,
-                              page.confirmation_card.top + 104.0f),
+                  D2D1::RectF(left, page.confirmation_card.top + line + 22.0f, right,
+                              page.confirmation_card.top + line + 40.0f),
                   kText);
         draw_text(target, brush, small_left, L"Previous DNS: " + confirm.previous_servers,
-                  D2D1::RectF(left, page.confirmation_card.top + 108.0f, right,
-                              page.confirmation_card.top + 126.0f),
+                  D2D1::RectF(left, page.confirmation_card.top + line + 44.0f, right,
+                              page.confirmation_card.top + line + 62.0f),
                   kTextSecondary);
-        std::wstring note = L"This changes only the listed protocol on the selected adapter.";
+        std::wstring note =
+            L"Changes only " + confirm.protocols + L" DNS on this adapter to " +
+            confirm.new_servers + L". Other protocols and adapter settings are not changed.";
         UINT32 note_color = kTextMuted;
         if (!confirm.warning.empty()) {
-            note = confirm.warning;
+            note += L" " + confirm.warning;
             note_color = kOrange;
         }
         draw_text(target, brush, wrap_format, note,
-                  D2D1::RectF(left, page.confirmation_card.top + 132.0f, right,
+                  D2D1::RectF(left, page.confirmation_card.top + line + 66.0f, right,
                               page.confirmation_card.bottom - 56.0f),
                   note_color);
         draw_button(target, brush, button_format, page.confirm_cancel_button, L"Cancel", true,
@@ -4298,26 +4479,40 @@ DashboardHit dns_benchmark_hit_test(float x_dip, float y_dip, const DnsPageLayou
     const bool selected_available = benchmark.selected_target_available;
     const bool individual_available =
         benchmark.has_individual_selection && !benchmark.individual_targets.empty();
+    if (inside(page.benchmark_advanced_toggle)) {
+        return hit(DashboardControl::DnsBenchmarkAdvancedToggle);
+    }
     if (editable) {
-        const std::array<DashboardControl, 3> duration_controls{
-            DashboardControl::DnsBenchmarkDuration5, DashboardControl::DnsBenchmarkDuration10,
-            DashboardControl::DnsBenchmarkDurationCustom};
-        for (std::size_t i = 0; i < duration_controls.size(); ++i) {
-            if (inside(page.benchmark_duration_buttons[i])) return hit(duration_controls[i]);
+        if (benchmark.advanced_open) {
+            if (benchmark.dns_queries_per_server > dns_benchmark_min_queries_per_server &&
+                inside(page.benchmark_queries_down)) {
+                return hit(DashboardControl::DnsBenchmarkQueriesDown);
+            }
+            if (benchmark.dns_queries_per_server < dns_benchmark_max_queries_per_server &&
+                inside(page.benchmark_queries_up)) {
+                return hit(DashboardControl::DnsBenchmarkQueriesUp);
+            }
+            if (benchmark.icmp_probes_per_server > dns_benchmark_min_icmp_probes_per_server &&
+                inside(page.benchmark_icmp_probes_down)) {
+                return hit(DashboardControl::DnsBenchmarkIcmpProbesDown);
+            }
+            if (benchmark.icmp_probes_per_server < dns_benchmark_max_icmp_probes_per_server &&
+                inside(page.benchmark_icmp_probes_up)) {
+                return hit(DashboardControl::DnsBenchmarkIcmpProbesUp);
+            }
+            if (benchmark.concurrency > dns_benchmark_min_concurrency &&
+                inside(page.benchmark_concurrency_down)) {
+                return hit(DashboardControl::DnsBenchmarkConcurrencyDown);
+            }
+            if (benchmark.concurrency < dns_benchmark_max_concurrency &&
+                inside(page.benchmark_concurrency_up)) {
+                return hit(DashboardControl::DnsBenchmarkConcurrencyUp);
+            }
+            if (inside(page.benchmark_query_field)) return hit(DashboardControl::DnsBenchmarkQueryField);
+            if (inside(page.benchmark_udp_toggle)) return hit(DashboardControl::DnsBenchmarkUdpToggle);
+            if (inside(page.benchmark_tcp_toggle)) return hit(DashboardControl::DnsBenchmarkTcpToggle);
+            if (inside(page.benchmark_icmp_toggle)) return hit(DashboardControl::DnsBenchmarkIcmpToggle);
         }
-        if (benchmark.duration_preset == DnsBenchmarkDurationPreset::Custom &&
-            inside(page.benchmark_custom_duration_field)) {
-            return hit(DashboardControl::DnsBenchmarkCustomDuration);
-        }
-        if (benchmark.concurrency > dns_benchmark_min_concurrency &&
-            inside(page.benchmark_concurrency_down)) {
-            return hit(DashboardControl::DnsBenchmarkConcurrencyDown);
-        }
-        if (benchmark.concurrency < dns_benchmark_max_concurrency &&
-            inside(page.benchmark_concurrency_up)) {
-            return hit(DashboardControl::DnsBenchmarkConcurrencyUp);
-        }
-        if (inside(page.benchmark_icmp_toggle)) return hit(DashboardControl::DnsBenchmarkIcmpToggle);
         if (benchmark.catalog_available && inside(page.benchmark_test_all_button)) {
             return hit(DashboardControl::DnsBenchmarkTestAll);
         }
@@ -4422,6 +4617,9 @@ DashboardHit dns_hit_test(float x_dip, float y_dip, const DnsPageLayout& page,
             inside(page.catalog_test_buttons[row])) {
             return hit(DashboardControl::DnsCatalogTest, first + row);
         }
+        if (!state.flush_busy && dns_has_adapter(state) && inside(page.catalog_apply_buttons[row])) {
+            return hit(DashboardControl::DnsCatalogApply, first + row);
+        }
         if (inside(page.catalog_rows[row])) return hit(DashboardControl::DnsCatalogRow, first + row);
     }
     if (inside(page.add_button)) return hit(DashboardControl::DnsCatalogAdd);
@@ -4453,24 +4651,36 @@ std::vector<DashboardHit> dns_benchmark_focusable_controls(const DnsPageLayout& 
     const bool individual_available =
         benchmark.has_individual_selection && !benchmark.individual_targets.empty();
     if (editable) {
-        add(DashboardControl::DnsBenchmarkDuration5);
-        add(DashboardControl::DnsBenchmarkDuration10);
-        add(DashboardControl::DnsBenchmarkDurationCustom);
-        if (benchmark.duration_preset == DnsBenchmarkDurationPreset::Custom) {
-            add(DashboardControl::DnsBenchmarkCustomDuration);
+        if (benchmark.advanced_open) {
+            if (benchmark.dns_queries_per_server > dns_benchmark_min_queries_per_server) {
+                add(DashboardControl::DnsBenchmarkQueriesDown);
+            }
+            if (benchmark.dns_queries_per_server < dns_benchmark_max_queries_per_server) {
+                add(DashboardControl::DnsBenchmarkQueriesUp);
+            }
+            if (benchmark.icmp_probes_per_server > dns_benchmark_min_icmp_probes_per_server) {
+                add(DashboardControl::DnsBenchmarkIcmpProbesDown);
+            }
+            if (benchmark.icmp_probes_per_server < dns_benchmark_max_icmp_probes_per_server) {
+                add(DashboardControl::DnsBenchmarkIcmpProbesUp);
+            }
+            if (benchmark.concurrency > dns_benchmark_min_concurrency) {
+                add(DashboardControl::DnsBenchmarkConcurrencyDown);
+            }
+            if (benchmark.concurrency < dns_benchmark_max_concurrency) {
+                add(DashboardControl::DnsBenchmarkConcurrencyUp);
+            }
+            add(DashboardControl::DnsBenchmarkQueryField);
+            add(DashboardControl::DnsBenchmarkUdpToggle);
+            add(DashboardControl::DnsBenchmarkTcpToggle);
+            add(DashboardControl::DnsBenchmarkIcmpToggle);
         }
-        if (benchmark.concurrency > dns_benchmark_min_concurrency) {
-            add(DashboardControl::DnsBenchmarkConcurrencyDown);
-        }
-        if (benchmark.concurrency < dns_benchmark_max_concurrency) {
-            add(DashboardControl::DnsBenchmarkConcurrencyUp);
-        }
-        add(DashboardControl::DnsBenchmarkIcmpToggle);
         if (benchmark.catalog_available) add(DashboardControl::DnsBenchmarkTestAll);
         if (selected_available) add(DashboardControl::DnsBenchmarkTestSelected);
         if (individual_available) add(DashboardControl::DnsBenchmarkTestIndividual);
     }
     if (benchmark.running && !benchmark.stopping) add(DashboardControl::DnsBenchmarkCancel);
+    add(DashboardControl::DnsBenchmarkAdvancedToggle);
     add(DashboardControl::DnsBenchmarkClose);
     const DnsScrollInfo scroll = dns_benchmark_scroll_info_from_layout(page, state);
     if (scroll.max_scroll > 0) {
@@ -4541,6 +4751,9 @@ std::vector<DashboardHit> dns_focusable_controls(const DnsPageLayout& page,
         if (!state.flush_busy && !dns_benchmark_row_targets(state.catalog_rows[first + row]).targets.empty()) {
             add(DashboardControl::DnsCatalogTest, first + row);
         }
+        if (!state.flush_busy && dns_has_adapter(state)) {
+            add(DashboardControl::DnsCatalogApply, first + row);
+        }
     }
     add(DashboardControl::DnsCatalogAdd);
     if (!state.selected_catalog_id.empty()) {
@@ -4564,10 +4777,14 @@ std::vector<DashboardHit> dns_focusable_controls(const DnsPageLayout& page,
 std::optional<D2D1_RECT_F> dns_control_focus_rect(DashboardControl control, std::size_t index,
                                                   const DnsPageLayout& page,
                                                   const DnsUiState& state) noexcept {
-    const bool benchmark_panel_control = control >= DashboardControl::DnsBenchmarkDuration5 &&
+    const bool benchmark_panel_control = control >= DashboardControl::DnsBenchmarkQueriesDown &&
                                          control <= DashboardControl::DnsBenchmarkResultsScrollbar;
     if (state.benchmark.open && !benchmark_panel_control) return std::nullopt;
     if (!state.benchmark.open && benchmark_panel_control) return std::nullopt;
+    const bool benchmark_advanced_control =
+        control >= DashboardControl::DnsBenchmarkQueriesDown &&
+        control <= DashboardControl::DnsBenchmarkIcmpToggle;
+    if (benchmark_advanced_control && !state.benchmark.advanced_open) return std::nullopt;
     switch (control) {
     case DashboardControl::DnsBenchmarkOpen: return page.benchmark_button;
     case DashboardControl::DnsCatalogTest: {
@@ -4579,18 +4796,33 @@ std::optional<D2D1_RECT_F> dns_control_focus_rect(DashboardControl control, std:
         }
         return std::nullopt;
     }
-    case DashboardControl::DnsBenchmarkDuration5:
-        return page.benchmark_duration_buttons[0];
-    case DashboardControl::DnsBenchmarkDuration10:
-        return page.benchmark_duration_buttons[1];
-    case DashboardControl::DnsBenchmarkDurationCustom:
-        return page.benchmark_duration_buttons[2];
-    case DashboardControl::DnsBenchmarkCustomDuration:
-        return page.benchmark_custom_duration_field;
+    case DashboardControl::DnsCatalogApply: {
+        const DnsScrollInfo scroll = dns_scroll_info_from_layout(page, state);
+        const std::size_t first = std::min(state.catalog_scroll, scroll.max_scroll);
+        if (index >= first && index - first < scroll.visible_rows &&
+            index - first < page.catalog_apply_buttons.size()) {
+            return page.catalog_apply_buttons[index - first];
+        }
+        return std::nullopt;
+    }
+    case DashboardControl::DnsBenchmarkQueriesDown:
+        return page.benchmark_queries_down;
+    case DashboardControl::DnsBenchmarkQueriesUp:
+        return page.benchmark_queries_up;
+    case DashboardControl::DnsBenchmarkIcmpProbesDown:
+        return page.benchmark_icmp_probes_down;
+    case DashboardControl::DnsBenchmarkIcmpProbesUp:
+        return page.benchmark_icmp_probes_up;
     case DashboardControl::DnsBenchmarkConcurrencyDown:
         return page.benchmark_concurrency_down;
     case DashboardControl::DnsBenchmarkConcurrencyUp:
         return page.benchmark_concurrency_up;
+    case DashboardControl::DnsBenchmarkQueryField:
+        return page.benchmark_query_field;
+    case DashboardControl::DnsBenchmarkUdpToggle:
+        return page.benchmark_udp_toggle;
+    case DashboardControl::DnsBenchmarkTcpToggle:
+        return page.benchmark_tcp_toggle;
     case DashboardControl::DnsBenchmarkIcmpToggle:
         return page.benchmark_icmp_toggle;
     case DashboardControl::DnsBenchmarkTestAll:
@@ -4599,6 +4831,8 @@ std::optional<D2D1_RECT_F> dns_control_focus_rect(DashboardControl control, std:
         return page.benchmark_test_selected_button;
     case DashboardControl::DnsBenchmarkTestIndividual:
         return page.benchmark_test_individual_button;
+    case DashboardControl::DnsBenchmarkAdvancedToggle:
+        return page.benchmark_advanced_toggle;
     case DashboardControl::DnsBenchmarkCancel:
         return page.benchmark_cancel_button;
     case DashboardControl::DnsBenchmarkClose:
@@ -4756,7 +4990,7 @@ std::optional<D2D1_RECT_F> control_focus_rect(DashboardControl control, std::siz
         break;
     }
     case DashboardViewMode::Dns: {
-        const DnsPageLayout page = compute_dns_layout(width, height);
+        const DnsPageLayout page = compute_dns_layout(width, height, ui.dns.benchmark.advanced_open);
         return dns_control_focus_rect(control, index, page, ui.dns);
     }
     case DashboardViewMode::Settings: {
@@ -5086,7 +5320,7 @@ HRESULT DashboardView::render(GraphicsResources& graphics, const DashboardModel&
                                   small_wrap_left_format_, input_format_, page, model, ui, targets,
                                   hot, pressed);
             } else if (view == DashboardViewMode::Dns) {
-                const DnsPageLayout page = compute_dns_layout(width, height);
+                const DnsPageLayout page = compute_dns_layout(width, height, ui.dns.benchmark.advanced_open);
                 draw_dns_view(rt, br, dwrite_factory_, section_format_, small_left_format_,
                               small_right_format_, small_bold_left_format_, button_format_,
                               small_wrap_left_format_, input_format_, page, ui.dns, hot, pressed,
@@ -5147,7 +5381,7 @@ DashboardHit DashboardView::hit_test(float x_dip, float y_dip, float width_dip, 
                                      const SettingsUiState& settings,
                                      DashboardControl current_hot) const noexcept {
     if (history_quality.view == DashboardViewMode::Dns && ui.dns.benchmark.open) {
-        return dns_hit_test(x_dip, y_dip, compute_dns_layout(width_dip, height_dip), ui.dns);
+        return dns_hit_test(x_dip, y_dip, compute_dns_layout(width_dip, height_dip, ui.dns.benchmark.advanced_open), ui.dns);
     }
     const Layout layout = compute_layout(width_dip, height_dip, model, ui);
     auto inside = [&](const D2D1_RECT_F& rect) {
@@ -5275,7 +5509,8 @@ DashboardHit DashboardView::hit_test(float x_dip, float y_dip, float width_dip, 
         }
         if (inside(page.save_button)) return hit(DashboardControl::TargetsSave);
     } else if (history_quality.view == DashboardViewMode::Dns) {
-        const DnsPageLayout page = compute_dns_layout(width_dip, height_dip);
+        const DnsPageLayout page =
+            compute_dns_layout(width_dip, height_dip, ui.dns.benchmark.advanced_open);
         return dns_hit_test(x_dip, y_dip, page, ui.dns);
     } else if (history_quality.view == DashboardViewMode::Settings) {
         const SettingsPageLayout page = compute_settings_layout(width_dip, height_dip, settings.section);
@@ -5336,7 +5571,7 @@ std::vector<DashboardHit> DashboardView::focusable_controls(
     const SettingsUiState& settings) const {
     std::vector<DashboardHit> controls;
     if (history_quality.view == DashboardViewMode::Dns && ui.dns.benchmark.open) {
-        return dns_benchmark_focusable_controls(compute_dns_layout(width_dip, height_dip), ui.dns);
+        return dns_benchmark_focusable_controls(compute_dns_layout(width_dip, height_dip, ui.dns.benchmark.advanced_open), ui.dns);
     }
     auto add = [&](DashboardControl control, std::size_t index = 0) {
         controls.push_back(DashboardHit{control, index});
@@ -5410,7 +5645,8 @@ std::vector<DashboardHit> DashboardView::focusable_controls(
             add(DashboardControl::TargetsSave);
         }
     } else if (history_quality.view == DashboardViewMode::Dns) {
-        const DnsPageLayout page = compute_dns_layout(width_dip, height_dip);
+        const DnsPageLayout page =
+            compute_dns_layout(width_dip, height_dip, ui.dns.benchmark.advanced_open);
         const auto dns_controls = dns_focusable_controls(page, ui.dns);
         for (const auto& control : dns_controls) controls.push_back(control);
     } else if (history_quality.view == DashboardViewMode::Settings) {
@@ -5455,11 +5691,11 @@ std::size_t DashboardView::normalize_chart_legend_page(
 
 DnsScrollInfo DashboardView::dns_scroll_info(float width_dip, float height_dip,
                                              const DashboardUiState& ui) const noexcept {
-    return dns_scroll_info_from_layout(compute_dns_layout(width_dip, height_dip), ui.dns);
+    return dns_scroll_info_from_layout(compute_dns_layout(width_dip, height_dip, ui.dns.benchmark.advanced_open), ui.dns);
 }
 
 DnsScrollInfo DashboardView::dns_benchmark_scroll_info(
     float width_dip, float height_dip, const DashboardUiState& ui) const noexcept {
-    return dns_benchmark_scroll_info_from_layout(compute_dns_layout(width_dip, height_dip), ui.dns);
+    return dns_benchmark_scroll_info_from_layout(compute_dns_layout(width_dip, height_dip, ui.dns.benchmark.advanced_open), ui.dns);
 }
 }  // namespace mnm::ui::win32

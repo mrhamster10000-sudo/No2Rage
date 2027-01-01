@@ -1011,10 +1011,12 @@ void AppWindow::on_char(WPARAM wparam) {
     } else if (history_quality_.view == DashboardViewMode::Dns) {
         auto& dns = ui_state_.dns;
         if (dns.benchmark.open) {
-            if (!dns.benchmark.custom_duration_focus || dns.benchmark.running) return;
-            field = &dns.benchmark.custom_duration_text;
-            max_length = 6;
-            numeric_field = true;
+            if (!dns.benchmark.query_focus || dns.benchmark.running || dns.benchmark.stopping) {
+                return;
+            }
+            field = &dns.benchmark.query_name;
+            max_length = 253;
+            address_field = true;
         } else if (dns.form.open) {
             if (dns.form.focus == 1) {
                 field = &dns.form.name;
@@ -1071,6 +1073,7 @@ void AppWindow::on_char(WPARAM wparam) {
         auto& dns = ui_state_.dns;
         if (dns.benchmark.open) {
             dns.benchmark.error.clear();
+            dns.benchmark.notice.clear();
         } else {
             dns.form.error.clear();
             dns.catalog_message.clear();
@@ -1106,7 +1109,7 @@ void AppWindow::move_focus(bool reverse) {
     settings_state_.focus = 0;
     ui_state_.dns.form.focus = 0;
     ui_state_.dns.search_focus = false;
-    ui_state_.dns.benchmark.custom_duration_focus = false;
+    ui_state_.dns.benchmark.query_focus = false;
     if (controls.empty()) {
         focused_control_ = DashboardControl::None;
         focused_index_ = 0;
@@ -1195,34 +1198,17 @@ void AppWindow::on_key_down(WPARAM wparam) {
             dns.search_focus = false;
             changed = true;
         }
-        if (dns.benchmark.custom_duration_focus) {
-            dns.benchmark.custom_duration_focus = false;
-            changed = true;
-        }
         if (changed && hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
         return;
     }
     if (history_quality_.view == DashboardViewMode::Dns && ui_state_.dns.benchmark.open) {
         auto& benchmark = ui_state_.dns.benchmark;
-        if (key == VK_RETURN && benchmark.custom_duration_focus) {
-            std::chrono::milliseconds duration;
-            std::wstring error;
-            if (!dns_benchmark_parse_custom_duration(benchmark.custom_duration_text, duration, &error)) {
-                benchmark.error = std::move(error);
-            } else {
-                benchmark.error.clear();
-                benchmark.custom_duration_focus = false;
-            }
-            if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
-            return;
-        }
         const bool result_focus =
             focused_control_ == DashboardControl::DnsBenchmarkResultsPrev ||
             focused_control_ == DashboardControl::DnsBenchmarkResultsNext ||
             focused_control_ == DashboardControl::DnsBenchmarkResultsScrollbar;
-        if (!benchmark.custom_duration_focus &&
-            (key == VK_PRIOR || key == VK_NEXT ||
-             (result_focus && (key == VK_UP || key == VK_DOWN || key == VK_HOME || key == VK_END)))) {
+        if (key == VK_PRIOR || key == VK_NEXT ||
+            (result_focus && (key == VK_UP || key == VK_DOWN || key == VK_HOME || key == VK_END))) {
             float width_dip = 0.0f;
             float height_dip = 0.0f;
             client_size_dip(width_dip, height_dip);
@@ -1248,7 +1234,7 @@ void AppWindow::on_key_down(WPARAM wparam) {
         (history_quality_.view == DashboardViewMode::Settings && settings_state_.focus != 0) ||
         (history_quality_.view == DashboardViewMode::Dns &&
          (ui_state_.dns.search_focus || ui_state_.dns.form.focus != 0 ||
-          ui_state_.dns.benchmark.custom_duration_focus));
+          ui_state_.dns.benchmark.query_focus));
     if (editing_text) return;
     if (focused_control_ == DashboardControl::None) return;
     validate_focus();
@@ -1468,6 +1454,7 @@ void AppWindow::initialize_dns(const std::filesystem::path& data_directory) {
 void AppWindow::initialize_dns_benchmark() {
     try {
         auto dns_client = std::make_shared<WindowsDnsQueryClient>();
+        auto tcp_client = std::make_shared<WindowsTcpDnsQueryClient>();
         auto icmp_client = std::make_shared<WindowsIcmpEchoClient>();
         const HWND window = hwnd_;
         dns_benchmark_session_ = std::make_unique<DnsBenchmarkSession>(
@@ -1483,7 +1470,8 @@ void AppWindow::initialize_dns_benchmark() {
                 if (!PostMessageW(window, kMessageDnsBenchmark, 0, 0)) {
                     dns_benchmark_notify_pending_.store(false, std::memory_order_release);
                 }
-            });
+            },
+            std::shared_ptr<DnsBenchmarkClock>{}, std::move(tcp_client));
     } catch (const std::exception& exception) {
         ui_state_.dns.benchmark.error =
             widen_utf8(std::string("DNS benchmark unavailable: ") + exception.what());
@@ -1524,10 +1512,14 @@ void AppWindow::open_dns_benchmark() {
         return;
     }
     dns.benchmark.open = true;
+    dns.benchmark.advanced_open = false;
+    dns.benchmark.query_focus = false;
     dns.adapter_dropdown_open = false;
     dns.search_focus = false;
     dns.form.focus = 0;
-    focused_control_ = DashboardControl::DnsBenchmarkDuration10;
+    focused_control_ = dns.benchmark.catalog_available
+                           ? DashboardControl::DnsBenchmarkTestAll
+                           : DashboardControl::DnsBenchmarkAdvancedToggle;
     focused_index_ = 0;
     hot_control_ = DashboardControl::None;
     pressed_control_ = DashboardControl::None;
@@ -1555,8 +1547,22 @@ void AppWindow::begin_dns_benchmark(DnsBenchmarkScope scope, std::size_t filtere
     benchmark.error.clear();
     benchmark.notice.clear();
     benchmark.stopping = false;
+    benchmark.query_focus = false;
     benchmark.scope = scope;
-    benchmark.custom_duration_focus = false;
+
+    const std::optional<std::string> query_name =
+        dns_benchmark_query_name_from_text(benchmark.query_name);
+    if (!query_name) {
+        benchmark.error =
+            L"Query hostname must be a valid ASCII DNS hostname, for example example.com.";
+        benchmark.query_focus = true;
+        focused_control_ = DashboardControl::DnsBenchmarkQueryField;
+        focused_index_ = 0;
+        validate_focus();
+        if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    benchmark.query_name = widen_utf8(*query_name);
 
     if (scope == DnsBenchmarkScope::Individual) {
         if (filtered_index >= dns_filtered_entries_.size()) {
@@ -1573,16 +1579,12 @@ void AppWindow::begin_dns_benchmark(DnsBenchmarkScope scope, std::size_t filtere
         benchmark.has_individual_selection = true;
     }
 
-    std::chrono::milliseconds duration;
-    std::wstring duration_error;
-    if (!dns_benchmark_duration_ms(benchmark.duration_preset, benchmark.custom_duration_text,
-                                   duration, &duration_error)) {
-        benchmark.error = std::move(duration_error);
-        focused_control_ = DashboardControl::DnsBenchmarkCustomDuration;
-        focused_index_ = 0;
-        if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
-        return;
-    }
+    benchmark.dns_queries_per_server = std::clamp(
+        benchmark.dns_queries_per_server, dns_benchmark_min_queries_per_server,
+        dns_benchmark_max_queries_per_server);
+    benchmark.icmp_probes_per_server = std::clamp(
+        benchmark.icmp_probes_per_server, dns_benchmark_min_icmp_probes_per_server,
+        dns_benchmark_max_icmp_probes_per_server);
     benchmark.concurrency = std::clamp(benchmark.concurrency, dns_benchmark_min_concurrency,
                                       dns_benchmark_max_concurrency);
 
@@ -1621,7 +1623,21 @@ void AppWindow::begin_dns_benchmark(DnsBenchmarkScope scope, std::size_t filtere
         if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
         return;
     }
+    std::wstring transport_description;
+    if (benchmark.udp_enabled) transport_description = L"UDP/53";
+    if (benchmark.tcp_enabled) {
+        if (!transport_description.empty()) transport_description += L"+";
+        transport_description += L"TCP/53";
+    }
+    if (!transport_description.empty()) benchmark.run_description += L" · " + transport_description;
     benchmark.run_description += L" · " + std::to_wstring(targets.targets.size()) + L" servers";
+    benchmark.run_description += L" · " + std::to_wstring(benchmark.dns_queries_per_server) +
+                                 L" DNS queries/server";
+    benchmark.run_description += L" · query " + widen_utf8(*query_name);
+    if (benchmark.icmp_enabled) {
+        benchmark.run_description += L" · " + std::to_wstring(benchmark.icmp_probes_per_server) +
+                                     L" ICMP probes/server";
+    }
     if (targets.capped_addresses > 0) {
         benchmark.notice = L"First " + std::to_wstring(targets.targets.size()) + L" of " +
                            std::to_wstring(targets.targets.size() + targets.capped_addresses) +
@@ -1639,11 +1655,14 @@ void AppWindow::begin_dns_benchmark(DnsBenchmarkScope scope, std::size_t filtere
 
     DnsBenchmarkPlan plan;
     plan.targets = std::move(targets.targets);
-    plan.duration = duration;
+    plan.dns_queries_per_server = benchmark.dns_queries_per_server;
+    plan.icmp_probes_per_server = benchmark.icmp_probes_per_server;
     plan.query_timeout = dns_benchmark_default_query_timeout;
     plan.concurrency = benchmark.concurrency;
+    plan.udp_enabled = benchmark.udp_enabled;
+    plan.tcp_enabled = benchmark.tcp_enabled;
     plan.icmp_enabled = benchmark.icmp_enabled;
-    plan.query_name = "example.com";
+    plan.query_name = *query_name;
     std::string start_error;
     if (!dns_benchmark_session_->start(std::move(plan), &start_error)) {
         benchmark.error = widen_utf8(start_error);
@@ -1671,7 +1690,6 @@ void AppWindow::cancel_dns_benchmark() {
     benchmark.has_snapshot = benchmark.snapshot.status != DnsBenchmarkStatus::Idle;
     benchmark.running = dns_benchmark_session_->running();
     benchmark.stopping = benchmark.running && was_running;
-    benchmark.custom_duration_focus = false;
     if (benchmark.open) {
         focused_control_ = DashboardControl::DnsBenchmarkClose;
         focused_index_ = 0;
@@ -1691,7 +1709,8 @@ void AppWindow::close_dns_benchmark() {
     benchmark.running = false;
     benchmark.stopping = false;
     benchmark.open = false;
-    benchmark.custom_duration_focus = false;
+    benchmark.advanced_open = false;
+    benchmark.query_focus = false;
     benchmark.result_scrollbar_dragging = false;
     benchmark.result_scrollbar_drag_offset = 0.0f;
     if (GetCapture() == hwnd_) ReleaseCapture();
@@ -1962,6 +1981,7 @@ void AppWindow::begin_dns_apply(bool ipv4, bool ipv6) {
     confirmation.restore = false;
     confirmation.adapter_guid = plan.adapter_guid;
     confirmation.adapter_name = plan.adapter_name;
+    std::wstring provider;
     std::wstring protocols;
     std::wstring new_servers;
     std::wstring previous_servers;
@@ -1989,6 +2009,11 @@ void AppWindow::begin_dns_apply(bool ipv4, bool ipv6) {
         }
         const DnsSelectionUi& selection =
             change.protocol == DnsProtocol::Ipv4 ? dns.ipv4_selection : dns.ipv6_selection;
+        if (change.desired.mode == DnsConfigMode::Static && !selection.label.empty() &&
+            provider.find(selection.label) == std::wstring::npos) {
+            if (!provider.empty()) provider += L" + ";
+            provider += selection.label;
+        }
         if (!selection.warning.empty()) {
             if (!warning.empty()) warning += L" ";
             warning += selection.warning;
@@ -2006,6 +2031,7 @@ void AppWindow::begin_dns_apply(bool ipv4, bool ipv6) {
             }
         }
     }
+    confirmation.provider = provider;
     confirmation.protocols = protocols;
     confirmation.new_servers = new_servers;
     confirmation.previous_servers = previous_servers;
@@ -2704,10 +2730,13 @@ void AppWindow::send_settings_save() {
 }
 
 void AppWindow::activate_control(DashboardControl control, std::size_t index) {
-    const bool benchmark_panel_control = control >= DashboardControl::DnsBenchmarkDuration5 &&
+    const bool benchmark_panel_control = control >= DashboardControl::DnsBenchmarkQueriesDown &&
                                          control <= DashboardControl::DnsBenchmarkResultsScrollbar;
     if (ui_state_.dns.benchmark.open && !benchmark_panel_control) return;
     if (!ui_state_.dns.benchmark.open && benchmark_panel_control) return;
+    if (control != DashboardControl::DnsBenchmarkQueryField) {
+        ui_state_.dns.benchmark.query_focus = false;
+    }
     if (ui_state_.dns.adapter_dropdown_open && control != DashboardControl::DnsAdapterSelector &&
         control != DashboardControl::DnsAdapterRow && control != DashboardControl::DnsAdapterListPrev &&
         control != DashboardControl::DnsAdapterListNext) {
@@ -3023,32 +3052,39 @@ void AppWindow::activate_control(DashboardControl control, std::size_t index) {
     case DashboardControl::DnsCatalogTest:
         begin_dns_benchmark(DnsBenchmarkScope::Individual, index);
         break;
-    case DashboardControl::DnsBenchmarkDuration5:
+    case DashboardControl::DnsCatalogApply: {
+        if (index >= dns_filtered_entries_.size()) break;
+        const DnsProtocol protocol = dns_filtered_entries_[index].protocol;
+        select_dns_catalog_entry(index);
+        begin_dns_apply(protocol == DnsProtocol::Ipv4, protocol == DnsProtocol::Ipv6);
+        break;
+    }
+    case DashboardControl::DnsBenchmarkQueriesDown:
         if (!ui_state_.dns.benchmark.running) {
-            ui_state_.dns.benchmark.duration_preset = DnsBenchmarkDurationPreset::FiveSeconds;
-            ui_state_.dns.benchmark.custom_duration_focus = false;
+            ui_state_.dns.benchmark.dns_queries_per_server =
+                dns_benchmark_step_queries(ui_state_.dns.benchmark.dns_queries_per_server, false);
             ui_state_.dns.benchmark.error.clear();
         }
         break;
-    case DashboardControl::DnsBenchmarkDuration10:
+    case DashboardControl::DnsBenchmarkQueriesUp:
         if (!ui_state_.dns.benchmark.running) {
-            ui_state_.dns.benchmark.duration_preset = DnsBenchmarkDurationPreset::TenSeconds;
-            ui_state_.dns.benchmark.custom_duration_focus = false;
+            ui_state_.dns.benchmark.dns_queries_per_server =
+                dns_benchmark_step_queries(ui_state_.dns.benchmark.dns_queries_per_server, true);
             ui_state_.dns.benchmark.error.clear();
         }
         break;
-    case DashboardControl::DnsBenchmarkDurationCustom:
+    case DashboardControl::DnsBenchmarkIcmpProbesDown:
         if (!ui_state_.dns.benchmark.running) {
-            ui_state_.dns.benchmark.duration_preset = DnsBenchmarkDurationPreset::Custom;
-            ui_state_.dns.benchmark.custom_duration_focus = true;
+            ui_state_.dns.benchmark.icmp_probes_per_server =
+                dns_benchmark_step_icmp_probes(ui_state_.dns.benchmark.icmp_probes_per_server, false);
             ui_state_.dns.benchmark.error.clear();
         }
         break;
-    case DashboardControl::DnsBenchmarkCustomDuration:
+    case DashboardControl::DnsBenchmarkIcmpProbesUp:
         if (!ui_state_.dns.benchmark.running) {
-            ui_state_.dns.benchmark.custom_duration_focus = true;
-            ui_state_.dns.search_focus = false;
-            ui_state_.dns.form.focus = 0;
+            ui_state_.dns.benchmark.icmp_probes_per_server =
+                dns_benchmark_step_icmp_probes(ui_state_.dns.benchmark.icmp_probes_per_server, true);
+            ui_state_.dns.benchmark.error.clear();
         }
         break;
     case DashboardControl::DnsBenchmarkConcurrencyDown:
@@ -3061,6 +3097,25 @@ void AppWindow::activate_control(DashboardControl control, std::size_t index) {
         if (!ui_state_.dns.benchmark.running) {
             ui_state_.dns.benchmark.concurrency =
                 dns_benchmark_step_concurrency(ui_state_.dns.benchmark.concurrency, true);
+        }
+        break;
+    case DashboardControl::DnsBenchmarkQueryField:
+        if (!ui_state_.dns.benchmark.running && !ui_state_.dns.benchmark.stopping) {
+            ui_state_.dns.benchmark.query_focus = true;
+            focused_control_ = DashboardControl::DnsBenchmarkQueryField;
+            focused_index_ = 0;
+        }
+        break;
+    case DashboardControl::DnsBenchmarkUdpToggle:
+        if (!ui_state_.dns.benchmark.running) {
+            ui_state_.dns.benchmark.udp_enabled = !ui_state_.dns.benchmark.udp_enabled;
+            ui_state_.dns.benchmark.error.clear();
+        }
+        break;
+    case DashboardControl::DnsBenchmarkTcpToggle:
+        if (!ui_state_.dns.benchmark.running) {
+            ui_state_.dns.benchmark.tcp_enabled = !ui_state_.dns.benchmark.tcp_enabled;
+            ui_state_.dns.benchmark.error.clear();
         }
         break;
     case DashboardControl::DnsBenchmarkIcmpToggle:
@@ -3077,6 +3132,20 @@ void AppWindow::activate_control(DashboardControl control, std::size_t index) {
     case DashboardControl::DnsBenchmarkTestIndividual:
         begin_dns_benchmark(DnsBenchmarkScope::Individual);
         break;
+    case DashboardControl::DnsBenchmarkAdvancedToggle: {
+        auto& benchmark = ui_state_.dns.benchmark;
+        benchmark.advanced_open = !benchmark.advanced_open;
+        if (!benchmark.advanced_open) benchmark.query_focus = false;
+        float width_dip = 0.0f;
+        float height_dip = 0.0f;
+        client_size_dip(width_dip, height_dip);
+        if (width_dip > 0.0f && height_dip > 0.0f) {
+            const DnsScrollInfo info =
+                view_.dns_benchmark_scroll_info(width_dip, height_dip, ui_state_);
+            benchmark.result_scroll = std::min(benchmark.result_scroll, info.max_scroll);
+        }
+        break;
+    }
     case DashboardControl::DnsBenchmarkCancel:
         cancel_dns_benchmark();
         break;
@@ -3096,7 +3165,6 @@ void AppWindow::activate_control(DashboardControl control, std::size_t index) {
         } else {
             scroll = std::min(info.max_scroll, scroll + page);
         }
-        ui_state_.dns.benchmark.custom_duration_focus = false;
         break;
     }
     case DashboardControl::DnsBenchmarkResultsScrollbar:
@@ -3345,7 +3413,6 @@ void AppWindow::on_left_button_down(LPARAM lparam) {
                     (info.thumb.bottom - info.thumb.top) * 0.5f;
             }
             ui_state_.dns.benchmark.result_scrollbar_dragging = true;
-            ui_state_.dns.benchmark.custom_duration_focus = false;
             set_dns_benchmark_scrollbar_from_y(y_dip);
         }
         pressed_control_ = hit.control;
